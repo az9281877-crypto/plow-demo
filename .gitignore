@@ -1,0 +1,13 @@
+# Данные и конфигурация машины.
+.DS_Store
+node_modules/
+.env
+.env.*
+*.env
+*.pem
+*.key
+auth.json
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm

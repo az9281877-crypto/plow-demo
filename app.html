@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#122d23">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="description" content="PLOW — демонстрация заказа узбекской кухни с доставкой в павильон.">
+  <title>PLOW — обед в павильон</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./presentation.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+<!--
+PLOW / Обед в павильон
+АУДИТОРИЯ: сотрудники торговых павильонов и команда кафе.
+КОМПОЗИЦИЯ: доставка и меню в первом экране; фото PLOW и орнамент с растительным ритмом.
+СИСТЕМА: кремовый, глубокий зелёный, изумруд; каллиграфическое настроение заголовков, чёткие рабочие подписи.
+ДЕЙСТВИЕ: выбор блюда и павильона одной рукой; клиент видит ход заказа, сотрудник делает один следующий шаг.
+ДОКАЗАТЕЛЬСТВО: публичное меню Saby и синхронизируемый локальный демонстрационный заказ.
+-->
+<a class="skip-link" href="#main">К основному содержимому</a>
+<div class="demo-strip" id="demo-strip"></div>
+<div class="shell">
+  <header class="topbar" id="top"></header>
+  <main class="page" id="main" tabindex="-1">
+    <p class="notice" role="status">Загружаем PLOW…</p>
+  </main>
+  <div id="bottom"></div>
+</div>
+<dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<noscript><p class="notice">Для меню и оформления заказа включите JavaScript в браузере.</p></noscript>
+</body>
+</html>
