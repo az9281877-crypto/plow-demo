@@ -8,7 +8,7 @@ const toast = document.querySelector('#toast');
 const params = new URLSearchParams(location.search);
 const variantNames = { classic: 'Classic', signature: 'Signature', urban: 'Urban', crystal: 'Crystal' };
 const roleTitles = { customer: 'Покупатель', staff: 'Сотрудник', owner: 'Владелец' };
-const design = Object.hasOwn(variantNames, params.get('design')) ? params.get('design') : 'classic';
+const design = 'classic';
 const role = Object.hasOwn(roleTitles, params.get('role')) ? params.get('role') : 'customer';
 const appLink = (target) => './app.html?design=' + design + '&amp;role=' + target;
 document.documentElement.dataset.design = design;
@@ -142,7 +142,6 @@ function variantContext() {
 }
 function renderDemoStrip() {
   document.querySelector('#demo-strip').innerHTML = `<div class="demo-strip-inner">
-    <a class="demo-back" href="./gallery.html">${icon('back', 16)} <span>К вариантам</span></a>
     <div class="demo-title"><strong>PLOW ${variantNames[design]}</strong><span>Демо в этом браузере</span></div>
     <nav class="demo-roles" aria-label="Роли демонстрации">${Object.entries(roleTitles).map(([id,title]) =>
       `<a href="${appLink(id)}" ${role === id ? 'aria-current="page"' : ''}>${title}</a>`).join('')}</nav>
