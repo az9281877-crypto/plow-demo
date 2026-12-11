@@ -1,3 +1,5 @@
+import {displayAddress, formatDistance, formatOrderNumber, MAX_PREVIEW_DISTANCE_M} from './delivery.mjs';
+
 const sections = [
   ['items', 'Блюда'], ['categories', 'Категории'], ['delivery', 'Настройки доставки'],
   ['cafe', 'Кафе'], ['staff', 'Сотрудники'], ['orders', 'История заказов'],
@@ -124,12 +126,24 @@ export async function renderOwnerPanel({root, api, menu, refreshMenu, esc, rub, 
       (row ? inUse ? '<p class="meta">Чтобы удалить категорию, перенесите её блюда, включая архивные, в другую категорию.</p>' : `<details class="owner-confirm"><summary>Удалить пустую категорию</summary>${action('delete-category','Подтвердить удаление',id)}</details>` : '');
     focusHeading();
   }
+  const distanceInput = `type="number" min="0" max="${MAX_PREVIEW_DISTANCE_M / 1000}" step="0.001" required`;
+  function tariffRow({fromM, toM, feeCents} = {}) {
+    return `<div class="tariff-row" data-tariff>
+      ${field('От, км','tariffFrom',fromM == null ? '' : fromM / 1000,distanceInput)}
+      ${field('До, км','tariffTo',toM == null ? '' : toM / 1000,distanceInput)}
+      ${field('Стоимость, ₽','tariffFee',feeCents == null ? '' : feeCents / 100,'type="number" min="0" max="1000000" step="0.01" required')}
+      ${action('remove-tariff','Удалить')}
+    </div>`;
+  }
   function delivery() {
     const s = menu.settings;
     panel.innerHTML = heading('Настройки доставки') + `<form class="settings-form owner-editor" data-owner-form="delivery">
       <fieldset><legend>ТЦ «Континент»</legend>${check('Включить бесплатную доставку','continentEnabled',s.continentEnabled)}</fieldset>
-      <fieldset><legend>Московский район</legend>${check('Включить платную доставку','districtEnabled',s.districtEnabled)}
-      ${field('Тариф доставки, ₽','districtFee',s.districtFee,'type="number" min="0.01" max="1000000" step="0.01"')}<small class="meta">Без тарифа оформление заказа в район закрыто.</small></fieldset>
+      <fieldset><legend>Московский район</legend>${check('Включить доставку по району','districtEnabled',s.districtEnabled)}
+      ${field('Максимальное расстояние, км','districtMax',s.districtMaxM / 1000,distanceInput.replace('min="0"', 'min="0.001"'))}
+      <p class="meta">Первый диапазон начинается с 0 км. Верхняя граница включена в тариф и служит началом следующего диапазона.</p>
+      <div class="tariff-list" data-tariff-list>${s.districtTariffs.map(tariffRow).join('')}</div>
+      <div>${action('add-tariff','Добавить диапазон')}</div></fieldset>
       <fieldset><legend>Общие условия</legend>${field('Минимальная сумма блюд, ₽','minimum',s.minimum || '', 'type="number" min="0" max="1000000" step="0.01"')}
       <small class="meta">Оставьте поле пустым, если ограничение не требуется.</small>
       <div class="field-grid">${field('Доставка с','deliveryStart',s.deliveryStart,'type="time"')}${field('Доставка до','deliveryEnd',s.deliveryEnd,'type="time"')}</div>
@@ -141,7 +155,7 @@ export async function renderOwnerPanel({root, api, menu, refreshMenu, esc, rub, 
     panel.innerHTML = heading('Управление кафе') + `<form class="settings-form owner-editor" data-owner-form="cafe">
       ${check('Принимать заказы','deliveryEnabled',s.deliveryEnabled)}<small class="meta">Снимите отметку и сохраните настройки, чтобы временно приостановить новые заказы.</small>
       ${field('Часы работы кафе','opening',s.opening,'maxlength="140"')}
-      ${demo ? `<label class="field"><span>Контакты кафе</span><select name="contact">${opt('','Не указаны',s.contact)}${opt('Демо-контакт кафе','Демо-контакт кафе',s.contact)}</select></label>` : field('Контакты кафе','contact',s.contact,'maxlength="160"')}
+      ${field('Контакты кафе','contact',s.contact,'maxlength="140"')}
       ${submit('Сохранить настройки кафе')}</form>`;
   }
   async function staff(current) {
@@ -152,21 +166,22 @@ export async function renderOwnerPanel({root, api, menu, refreshMenu, esc, rub, 
     const demoId = '990000' + String(suffix).padStart(3,'0');
     panel.innerHTML = heading('Доступ сотрудников') + `<div class="inventory">${people.map(p => `<div class="inventory-row owner-staff-line"><div><strong>${esc(p.label)}</strong><div class="meta">Telegram ID ${esc(p.id)}</div></div><details class="owner-confirm"><summary>Отозвать доступ</summary>${action('revoke','Подтвердить отзыв',p.id)}</details></div>`).join('') || '<p class="meta">Сотрудникам ещё не выдавали доступ.</p>'}</div>
       <form class="settings-form owner-editor" data-owner-form="staff"><h3>Добавить сотрудника</h3>
-      <p class="meta">${demo ? 'В демоверсии используется условная учётная запись.' : 'Сотрудник увидит свой Telegram ID в профиле приложения. Укажите его здесь для доступа к заказам и стоп-листу.'}</p>
       ${field('Telegram ID','id',demo ? demoId : '',`required inputmode="numeric" pattern="[1-9][0-9]{0,15}" maxlength="16" ${demo ? 'readonly' : ''}`)}
-      ${field('Как подписать сотрудника','label',demo ? 'Демо-сотрудник' : '',`required maxlength="80" ${demo ? 'readonly' : ''}`)}
+      ${field('Как подписать сотрудника','label','', 'required maxlength="80"')}
       ${submit('Выдать доступ')}</form>`;
   }
   function orderDetails(o) {
     const c = o.customer || {};
-    const where = c.address || [c.pavilion && 'Павильон ' + c.pavilion, c.floor, c.sector].filter(Boolean).join(', ');
+    const where = displayAddress(c) || [c.pavilion && 'Павильон ' + c.pavilion, c.floor, c.sector].filter(Boolean).join(', ');
     const zone = ({continent:'ТЦ «Континент»',district:'Московский район'})[c.zone || o.zone] || '';
     const moment = o.history?.at(-1);
     const items = (o.lines || []).map(l => `<li><span>${esc(l.name)}${l.option ? ' · ' + esc(l.option) : ''} × ${esc(l.quantity)}</span><strong>${rub(l.price * l.quantity)}</strong></li>`).join('');
-    return `<details class="order-card"><summary><span><strong>${esc(o.number || o.id)}</strong><small class="meta">${esc(when(o.createdAt))}</small></span><span>${esc(statuses[o.status] || o.status)}</span><strong>${rub(o.total)}</strong></summary>
+    return `<details class="order-card"><summary><span><strong>${esc(formatOrderNumber(o.number || o.id))}</strong><small class="meta">${esc(when(o.createdAt))}</small></span><span>${esc(statuses[o.status] || o.status)}</span><strong>${rub(o.total)}</strong></summary>
       <div class="owner-order-details"><p>${esc([zone,where].filter(Boolean).join(' · '))}</p>${c.name || c.phone ? `<p>${esc([c.name,c.phone].filter(Boolean).join(' · '))}</p>` : ''}
       ${c.comment ? `<p>Комментарий: ${esc(c.comment)}</p>` : ''}${moment?.reason ? `<p>Причина: ${esc(moment.reason)}</p>` : ''}
-      <ul class="owner-order-list">${items}</ul><dl class="owner-amounts"><div><dt>Блюда</dt><dd>${rub(o.subtotal ?? (o.total - o.deliveryFee))}</dd></div><div><dt>Доставка</dt><dd>${rub(o.deliveryFee)}</dd></div><div><dt>Итого</dt><dd>${rub(o.total)}</dd></div></dl></div></details>`;
+      <ul class="owner-order-list">${items}</ul><dl class="owner-amounts"><div><dt>Блюда</dt><dd>${rub(o.subtotal ?? (o.total - o.deliveryFee))}</dd></div>
+        ${Number.isInteger(o.distanceM) ? `<div><dt>Расстояние (условно)</dt><dd>${formatDistance(o.distanceM)}</dd></div>` : ''}
+        <div><dt>Доставка</dt><dd>${o.deliveryFee === 0 ? 'Бесплатно' : rub(o.deliveryFee)}</dd></div><div><dt>Итого</dt><dd>${rub(o.total)}</dd></div></dl></div></details>`;
   }
   async function orders(current) {
     const query = new URLSearchParams({staff:'1'});
@@ -211,7 +226,10 @@ export async function renderOwnerPanel({root, api, menu, refreshMenu, esc, rub, 
       }
       await draw();
       message(note);
-    } catch (error) { message(error.message, true); }
+    } catch (error) {
+      message(error.message, true);
+      if (state.section === 'delivery') notice.scrollIntoView({block:'nearest'});
+    }
     finally { writing = false; shell.removeAttribute('aria-busy'); }
   }
 
@@ -233,6 +251,19 @@ export async function renderOwnerPanel({root, api, menu, refreshMenu, esc, rub, 
     }
     if (name === 'item') return editor(id);
     if (name === 'category') return categoryEditor(id);
+    if (name === 'add-tariff') {
+      const list = panel.querySelector('[data-tariff-list]');
+      list.insertAdjacentHTML('beforeend', tariffRow());
+      list.lastElementChild.querySelector('input').focus();
+      return;
+    }
+    if (name === 'remove-tariff') {
+      const row = button.closest('[data-tariff]');
+      const focus = row.nextElementSibling?.querySelector('input') || panel.querySelector('[data-owner-action="add-tariff"]');
+      row.remove();
+      focus.focus();
+      return;
+    }
     if (name === 'stop') {
       const item = menu.items.find(i => i.id === id);
       return mutate(() => api(itemPath(id),'PATCH',{stopped:!item.stopped}),item.stopped ? 'Блюдо снова в наличии.' : 'Блюдо добавлено в стоп-лист.');
@@ -311,9 +342,13 @@ export async function renderOwnerPanel({root, api, menu, refreshMenu, esc, rub, 
       void mutate(() => api('/api/admin/staff','POST',{id:data.id.trim(),label:data.label.trim()}),'Доступ сотруднику выдан.',false);
     } else if (kind === 'delivery') {
       if (Boolean(data.deliveryStart) !== Boolean(data.deliveryEnd)) { message('Заполните оба поля времени или оставьте оба пустыми.',true); return; }
+      const districtTariffs = [...form.querySelectorAll('[data-tariff]')].map(row => {
+        const [from, to, fee] = [...row.querySelectorAll('input')].map(input => input.valueAsNumber);
+        return {fromM: Math.round(from * 1000), toM: Math.round(to * 1000), feeCents: Math.round(fee * 100)};
+      });
       void mutate(() => api('/api/admin/settings','PATCH',{
         continentEnabled:form.elements.continentEnabled.checked,districtEnabled:form.elements.districtEnabled.checked,
-        districtFee:data.districtFee === '' ? null : Number(data.districtFee),minimum:Number(data.minimum || 0),
+        districtMaxM:Math.round(form.elements.districtMax.valueAsNumber * 1000), districtTariffs, minimum:Number(data.minimum || 0),
         deliveryStart:data.deliveryStart,deliveryEnd:data.deliveryEnd,deliveryNote:data.deliveryNote.trim(),
       }),'Настройки доставки сохранены.');
     } else if (kind === 'cafe') {

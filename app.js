@@ -1,3 +1,5 @@
+import {deliveryAvailability, deliveryQuote, displayAddress, exampleAddress, exampleRoute, formatDistance, formatOrderNumber} from './delivery.mjs';
+
 const main = document.querySelector('#main');
 const topbar = document.querySelector('#top');
 const bottom = document.querySelector('#bottom');
@@ -12,15 +14,13 @@ let session = {role: null, preview: false};
 let store;
 let storagePrefix = '';
 const zones = {continent: 'ТЦ «Континент»', district: 'Московский район'};
-const demoAddresses = {continent: ['Демо-магазин «Пример»', 'Демо-стойка у входа'], district: ['Учебная улица, дом 1, офис 2', 'Демо-проспект, дом 3, квартира 4']};
-const exampleComments = ['', 'Встретим у входа', 'Передать у стойки'];
 if (role === 'staff') document.title = 'PLOW — заказы кафе';
 if (role === 'owner') document.title = 'PLOW — управление кафе';
 const money = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2, minimumFractionDigits: 0 });
 const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
 const date = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
 const labels = {
-  sent: 'Заказ отправлен', accepted: 'Заказ принят', preparing: 'Готовится',
+  sent: 'Заказ оформлен', accepted: 'Заказ принят', preparing: 'Готовится',
   delivering: 'Передан на доставку', delivered: 'Доставлен', cancelled: 'Заказ отменён', rejected: 'Заказ отклонён',
 };
 const statusFlow = ['sent', 'accepted', 'preparing', 'delivering', 'delivered'];
@@ -125,41 +125,23 @@ const norm = (value) => String(value ?? '').toLocaleLowerCase('ru').replaceAll('
 const totalCount = () => cart.reduce((total, row) => total + row.quantity, 0);
 const cartLines = () => cart.map((row) => ({ ...row, item: byId(row.id) }));
 const subtotal = () => cartLines().reduce((total, row) => total + Math.round(priceOf(row.item, row.option) * 100) * row.quantity, 0) / 100;
-function feeFor(zone) {
-  if (zone === 'continent') return 0;
-  return Number(catalog.settings.districtFee) > 0 ? Number(catalog.settings.districtFee) : null;
-}
-function zoneIssue(zone) {
-  const settings = catalog.settings;
-  if (settings.deliveryEnabled === false) return 'Кафе временно приостановило приём заказов.';
-  if (zone === 'continent' && settings.continentEnabled === false) return 'Доставка в ТЦ временно выключена.';
-  if (zone === 'district' && settings.districtEnabled === false) return 'Доставка по району временно выключена.';
-  if (zone === 'district' && feeFor(zone) === null) return 'Кафе ещё не указало тариф доставки.';
-  if (settings.deliveryStart && settings.deliveryEnd && settings.deliveryStart !== settings.deliveryEnd) {
-    const now = clock.format(new Date());
-    const open = settings.deliveryStart < settings.deliveryEnd ? now >= settings.deliveryStart && now < settings.deliveryEnd : now >= settings.deliveryStart || now < settings.deliveryEnd;
-    if (!open) return 'Доставка работает с ' + settings.deliveryStart + ' до ' + settings.deliveryEnd + ' по Москве.';
-  }
-  return '';
-}
 function defaultZone() {
-  return !zoneIssue('continent') || zoneIssue('district') ? 'continent' : 'district';
+  return !deliveryAvailability(catalog.settings, 'continent') || deliveryAvailability(catalog.settings, 'district') ? 'continent' : 'district';
 }
 function locationText(customer) {
-  if (Object.hasOwn(zones, customer?.zone)) return [zones[customer.zone], customer.address].filter(Boolean).join(' · ');
+  if (Object.hasOwn(zones, customer?.zone)) return [zones[customer.zone], displayAddress(customer)].filter(Boolean).join(' · ');
   return [customer?.pavilion && 'Павильон ' + customer.pavilion, customer?.floor && 'этаж ' + customer.floor, customer?.sector].filter(Boolean).join(', ') || 'Место доставки не указано';
 }
-function currentQuote(zone) {
-  const fee = feeFor(zone);
+function currentQuote({feeCents}) {
   return {
     lines: cart.map((line) => ({...line, expectedPriceCents: Math.round(priceOf(byId(line.id), line.option) * 100)})),
-    expectedFeeCents: fee === null ? null : Math.round(fee * 100),
-    expectedTotalCents: fee === null ? null : Math.round(subtotal() * 100) + Math.round(fee * 100),
+    expectedFeeCents: feeCents,
+    expectedTotalCents: feeCents === null ? null : Math.round(subtotal() * 100) + feeCents,
   };
 }
 const qtyOf = (id) => cart.filter((row) => row.id === id).reduce((sum, row) => sum + row.quantity, 0);
 const status = (order) => `<span class="status-pill" data-status="${e(order.status)}">${e(role === 'staff' && order.status === 'sent' ? 'Новый заказ' : labels[order.status] || order.status)}</span>`;
-const orderNumber = (order) => /^ДЕМО|^DEMO/i.test(String(order.number)) ? e(order.number) : '№ ' + e(order.number);
+const orderNumber = (order) => e(formatOrderNumber(order.number));
 const image = (item, className = '', eager = false) => {
   const photo = item?.photo || '';
   const menuFile = /^\/?assets\/menu\/[a-z\d._-]+$/i.test(photo);
@@ -180,9 +162,9 @@ function renderHeader() {
   topbar.innerHTML = `<div class="top-inner">
     <a class="brand" href="${roleUrl('customer')}" aria-label="PLOW, главная"><span class="brand-mark">${icon('brand', 25)}</span><span class="brand-copy"><strong>PLOW</strong><small>Настоящий плов</small></span></a>
     ${role === 'customer' ? `<nav class="desktop-nav" aria-label="Основная навигация">${navItems()}</nav>` : `<nav class="desktop-nav role-nav" aria-label="Разделы приложения">${roleLinks()}</nav>`}
-    <div class="top-actions">${session.preview || role !== 'customer' ? `<span class="demo-label">${session.preview ? 'Демо' : roleNames[role]}</span>` : ''}
+    <div class="top-actions">
     ${role === 'customer' ? `<button class="button secondary location-button" data-action="location">${icon('pin',18)}<span>Место доставки</span></button>` : `<button type="button" class="icon-button" aria-label="Сменить тему" data-action="theme">${icon('moon', 20)}</button>`}</div>
-  </div>${session.preview && role === 'customer' ? `<nav class="demo-navigation" aria-label="Роли демонстрации"><span>Демо</span>${roleLinks()}</nav>` : ''}`;
+  </div>${session.preview && role === 'customer' ? `<nav class="demo-navigation" aria-label="Кабинеты PLOW">${roleLinks()}</nav>` : ''}`;
 }
 function renderBottom() {
   if (role !== 'customer') return;
@@ -215,11 +197,14 @@ function hero() {
   const images = catalog.items.filter((item) => item.photo && canOrder(item));
   const subject = images.find((item) => item.id === '740') || images[0];
   const spotlight = images.find((item) => item.id === '738' && item !== subject) || images.find((item) => item !== subject);
+  const directions = [catalog.settings.continentEnabled && 'в ТЦ «Континент»',
+    catalog.settings.districtEnabled && 'по Московскому району'].filter(Boolean).join(' и ');
+  const accepting = catalog.settings.deliveryEnabled && directions;
   return `<div class="hero-grid">
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-content">
-        <h1 id="hero-title">Обед из PLOW<br>с доставкой</h1>
-        <p class="hero-copy">Доставляем в ТЦ «Континент» и по Московскому району. Оплата при получении.</p>
+        <h1 id="hero-title">Обед из PLOW${accepting ? '<br>с доставкой' : ''}</h1>
+        <p class="hero-copy">${accepting ? `Доставляем ${directions}. Оплата при получении.` : 'Доставка сейчас недоступна.'}</p>
         <div class="hero-address"><a href="#menu" class="button hero-button" data-view="menu">Открыть меню ${icon('arrow',19)}</a></div>
       </div>
       ${image(subject, 'hero-art', true)}
@@ -241,11 +226,11 @@ function renderCustomer() {
     const theme = data('theme', 'system');
     const opening = catalog.settings.opening;
     main.innerHTML = `<header class="page-heading"><h1>Профиль</h1></header>
-      <div class="profile-layout"><section class="profile-section"><h2>Место доставки</h2><p>${delivery.address ? e(locationText(delivery)) : 'Место доставки ещё не указано.'}</p><button class="button secondary" data-action="location">${icon('pin',18)} Место доставки</button></section>
-      ${session.telegramId ? `<section class="profile-section"><h2>${session.preview ? 'Учебный Telegram ID' : 'Ваш Telegram ID'}</h2><p><strong>${e(session.telegramId)}</strong></p><p class="meta">По этому номеру владелец кафе может предоставить сотруднику доступ.</p></section>` : ''}
+      <div class="profile-layout"><section class="profile-section"><h2>Место доставки</h2><p>${delivery.zone ? e(locationText(delivery)) : 'Место доставки ещё не указано.'}</p><button class="button secondary" data-action="location">${icon('pin',18)} Место доставки</button></section>
+      ${session.telegramId && !staticDemo ? `<section class="profile-section"><h2>Ваш Telegram ID</h2><p><strong>${e(session.telegramId)}</strong></p><p class="meta">По этому номеру владелец кафе может предоставить сотруднику доступ.</p></section>` : ''}
       <section class="profile-section"><h2>Оформление</h2><div class="toolbar" aria-label="Цветовая тема">${[['system','Системная'],['light','Светлая'],['dark','Тёмная']].map(([value,label]) => `<button class="button secondary" data-action="set-theme" data-value="${value}" aria-pressed="${theme === value}">${label}</button>`).join('')}</div></section>
       <section class="profile-section"><h2>Кафе PLOW</h2><p>Санкт-Петербург, ул. Ленсовета, 103</p>${catalog.settings.contact ? `<p>${e(catalog.settings.contact)}</p>` : ''}<p>${opening ? e(opening) : 'Режим работы уточняется.'}</p></section>
-      ${session.preview || session.role !== 'customer' ? `<section class="profile-section"><h2>${session.preview ? 'Демонстрация' : 'Кабинет кафе'}</h2>${session.preview ? '<p>Здесь можно проверить путь заказа. Используйте вымышленные данные.</p>' : ''}<nav class="toolbar role-links" aria-label="Выбор кабинета">${roleLinks()}</nav></section>` : ''}
+      ${session.preview || session.role !== 'customer' ? `<section class="profile-section"><h2>Кабинеты PLOW</h2><nav class="toolbar role-links" aria-label="Выбор кабинета">${roleLinks()}</nav></section>` : ''}
       ${session.botUrl ? `<section class="profile-section"><h2>Меню в Telegram</h2><a class="button secondary" href="${e(session.botUrl)}">Открыть меню</a>${session.qrUrl ? '<button type="button" class="button secondary" data-action="bot-qr">Показать QR</button>' : ''}</section>` : ''}</div>`;
     return;
   }
@@ -333,10 +318,14 @@ function changeCart(id, delta, option = '') {
   if (sheetState === 'cart') showCart();
   return true;
 }
-function totals(zone) {
-  const fee = zone ? feeFor(zone) : null;
-  const sum = fee === null ? null : (Math.round(subtotal() * 100) + Math.round(fee * 100)) / 100;
-  return `<dl class="totals"><div><dt>Блюда</dt><dd>${rub(subtotal())}</dd></div><div><dt>Доставка</dt><dd>${fee === null ? (zone ? 'Тариф не установлен' : 'Выберите направление') : rub(fee)}</dd></div><div class="totals-final"><dt>Итого</dt><dd>${sum === null ? '—' : rub(sum)}</dd></div></dl>`;
+function totals({feeCents, distanceM}) {
+  const sum = feeCents === null ? null : (Math.round(subtotal() * 100) + feeCents) / 100;
+  return `<dl class="totals">
+    <div><dt>Блюда</dt><dd>${rub(subtotal())}</dd></div>
+    ${distanceM === null ? '' : `<div><dt>Расстояние (условно)</dt><dd>${formatDistance(distanceM)}</dd></div>`}
+    <div><dt>Доставка</dt><dd>${feeCents === null ? '—' : feeCents === 0 ? 'Бесплатно' : rub(feeCents / 100)}</dd></div>
+    <div class="totals-final"><dt>Итого</dt><dd>${sum === null ? '—' : rub(sum)}</dd></div>
+  </dl>`;
 }
 function showCart() {
   if (!cart.length) {
@@ -353,48 +342,57 @@ function showCart() {
     </article>`).join('')}</div>
     ${blocked ? '<p class="notice">Уберите недоступные блюда, чтобы оформить заказ.</p>' : ''}
     ${catalog.settings.deliveryEnabled === false ? '<p class="notice">Доставка временно приостановлена.</p>' : ''}
-    ${totals(delivery.zone)}`, `<button class="button primary wide" type="button" data-action="checkout" ${blocked || catalog.settings.deliveryEnabled === false ? 'disabled' : ''}>Оформить заказ ${icon('arrow',18)}</button>`, 'cart');
+    ${totals(deliveryQuote(catalog.settings, delivery))}`, `<button class="button primary wide" type="button" data-action="checkout" ${blocked || catalog.settings.deliveryEnabled === false ? 'disabled' : ''}>Оформить заказ ${icon('arrow',18)}</button>`, 'cart');
 }
 function deliveryForm(checkout = false, values, warning = '') {
   const model = values || (checkout && checkoutDraft) || delivery;
   const zone = Object.hasOwn(zones, model.zone) ? model.zone : defaultZone();
-  const address = model.zone === zone ? model.address || '' : '';
-  const label = zone === 'continent' ? 'Где вас найти?' : 'Адрес доставки';
-  const hint = zone === 'continent' ? 'Название магазина или ориентир' : 'Улица, дом, квартира или офис';
-  const issue = zoneIssue(zone) || (checkout && subtotal() < Number(catalog.settings.minimum) ? 'Минимальная стоимость блюд — ' + rub(catalog.settings.minimum) + '.' : '');
-  if (checkout) checkoutQuote = currentQuote(zone);
-  const option = (value, selected) => `<option value="${e(value)}" ${value === selected ? 'selected' : ''}>${e(value || 'Без комментария')}</option>`;
-  const review = warning && checkoutQuote ? `<ul class="quote-review">${checkoutQuote.lines.map((line) => `<li>${e(byId(line.id)?.name || 'Блюдо')} × ${line.quantity} · ${rub(line.expectedPriceCents / 100)} за порцию</li>`).join('')}</ul>` : '';
-  const addressField = staticDemo
-    ? `<select name="address" required><option value="">Выберите учебный пример</option>${demoAddresses[zone].map((v) => option(v, address)).join('')}</select>`
-    : `<input type="text" name="address" maxlength="240" required value="${e(address)}" placeholder="${hint}" autocomplete="off">`;
-  const commentField = staticDemo
-    ? `<select name="comment">${exampleComments.map((v) => option(v, model.comment || '')).join('')}</select>`
-    : `<textarea name="comment" rows="2" maxlength="500" placeholder="Например, передать у входа">${e(model.comment)}</textarea>`;
+  const address = zone === 'district' ? model.address || '' : '';
+  const review = warning && checkout ? `<ul class="quote-review">${currentQuote(deliveryQuote(catalog.settings, {zone,address})).lines.map((line) => `<li>${e(byId(line.id)?.name || 'Блюдо')} × ${line.quantity} · ${rub(line.expectedPriceCents / 100)} за порцию</li>`).join('')}</ul>` : '';
   const zoneOption = (key) => {
-    const price = feeFor(key);
-    const subtitle = zoneIssue(key) || (key === 'continent' ? 'Бесплатно' : rub(price));
+    const subtitle = deliveryAvailability(catalog.settings, key) || (key === 'continent' ? 'Бесплатно' : 'По расстоянию');
     return `<label class="zone-option"><input type="radio" name="zone" value="${key}" ${key === zone ? 'checked' : ''}><span><strong>${zones[key]}</strong><small>${e(subtitle)}</small></span></label>`;
   };
   dialog(checkout ? 'Оформление заказа' : 'Место доставки', `
-    ${session.preview ? `<p class="meta">${staticDemo ? 'Демонстрация. Выберите вымышленные данные из списка.' : 'Локальная проверка. Используйте вымышленные данные.'}</p>` : ''}
     <form class="delivery-form" id="delivery-form" data-form="${checkout ? 'checkout' : 'location'}" autocomplete="off">
       <fieldset class="delivery-zones"><legend>Куда доставить</legend>${Object.keys(zones).map(zoneOption).join('')}</fieldset>
-      <label class="field"><span>${label}</span>${addressField}</label>
-      ${checkout ? `<label class="field"><span>Комментарий к заказу <small class="meta">· по желанию</small></span>${commentField}</label>` : ''}
+      ${zone === 'district' ? `<div class="delivery-address">
+        <label class="field"><span>Адрес доставки</span><input type="text" name="address" maxlength="240" required value="${e(address)}" placeholder="Улица, дом и корпус" aria-describedby="delivery-issue"></label>
+        <button class="text-button address-example" type="button" data-action="example-address">Подставить адрес для примера</button>
+      </div>` : ''}
+      ${checkout || zone === 'continent' ? `<label class="field"><span>Комментарий <small class="meta">· по желанию</small></span>
+        <textarea name="comment" rows="2" maxlength="500" placeholder="${zone === 'continent' ? 'Название магазина или ориентир' : 'Например, как найти вход'}">${e(model.comment)}</textarea></label>` : ''}
       <label class="check-field"><input type="checkbox" name="remember" ${model.remember === true ? 'checked' : ''}> Запомнить место доставки на этом устройстве</label>
       ${checkout ? `<p class="payment-note">${icon('check',18)} Оплата при получении</p>
-        ${catalog.settings.deliveryNote ? `<p class="notice">${e(catalog.settings.deliveryNote)}</p>` : ''}<div id="checkout-totals">${review}${totals(zone)}</div>` : ''}
-      ${issue ? `<p class="notice">${e(issue)}</p>` : ''}
+        ${catalog.settings.deliveryNote ? `<p class="notice">${e(catalog.settings.deliveryNote)}</p>` : ''}${review}` : ''}
+      <div id="delivery-summary" aria-live="polite"></div>
+      <p class="form-error" id="delivery-issue" role="status" hidden></p>
       <p class="form-error" data-error role="alert" ${warning ? '' : 'hidden'}>${e(warning)}</p>
-    </form>`, `${checkout ? '<button class="button secondary" type="button" data-action="cart">Назад</button>' : ''}<button class="button primary wide" form="delivery-form" type="submit" ${checkout && issue ? 'disabled' : ''}>${checkout ? (session.preview ? 'Подтвердить демо-заказ' : 'Подтвердить заказ') : 'Готово'} ${icon('arrow',18)}</button>`, checkout ? 'checkout' : 'location');
+    </form>`, `${checkout ? '<button class="button secondary" type="button" data-action="cart">Назад</button>' : ''}<button class="button primary wide" form="delivery-form" type="submit">${checkout ? 'Подтвердить заказ' : 'Готово'} ${icon('arrow',18)}</button>`, checkout ? 'checkout' : 'location');
+  updateDeliveryForm(sheet.querySelector('#delivery-form'));
+}
+function updateDeliveryForm(form, clearWarning = false) {
+  const place = deliveryValues(form);
+  const quote = deliveryQuote(catalog.settings, place);
+  const checkout = form.dataset.form === 'checkout';
+  const belowMinimum = checkout && subtotal() < Number(catalog.settings.minimum);
+  const issue = quote.issue || (belowMinimum ? 'Минимальная стоимость блюд — ' + rub(catalog.settings.minimum) + '.' : '');
+  const message = form.querySelector('#delivery-issue');
+  message.textContent = issue;
+  message.hidden = !issue || (place.zone === 'district' && !place.address && issue === 'Укажите адрес доставки.');
+  if (clearWarning) form.querySelector('[data-error]').hidden = true;
+  form.querySelector('#delivery-summary').innerHTML = checkout ? totals(quote) : quote.distanceM === null ? ''
+    : `<p class="meta">Расстояние (условно) · ${formatDistance(quote.distanceM)}${quote.feeCents === null ? '' : ' · ' + rub(quote.feeCents / 100)}</p>`;
+  const submit = sheet.querySelector('[form="delivery-form"]');
+  submit.disabled = Boolean(issue) || form.dataset.submitting === 'true';
+  if (checkout) checkoutQuote = currentQuote(quote);
 }
 function deliveryValues(form) {
   const source = new FormData(form);
   return {zone: source.get('zone'), address: String(source.get('address') || '').trim(), comment: String(source.get('comment') || '').trim(), remember: form.elements.remember.checked};
 }
-function rememberPlace({zone, address, remember}) {
-  delivery = {zone, address, remember};
+function rememberPlace({zone, address, comment, remember}) {
+  delivery = {zone, address: exampleRoute(address)?.address ?? '', comment, remember};
   save('delivery', remember ? delivery : null);
   renderHeader();
 }
@@ -410,7 +408,10 @@ function historyTimeline(order) {
 }
 function orderItems(order) {
   const dishes = order.lines.reduce((sum, line) => sum + Math.round(line.price * 100) * line.quantity, 0) / 100;
-  return `<ul class="order-lines">${order.lines.map((line) => `<li><span>${line.quantity} × ${e(line.name)}${line.option ? ` <small class="meta">· ${e(line.option)}</small>` : ''}</span><strong>${rub(Number(line.price) * line.quantity)}</strong></li>`).join('')}</ul><dl class="totals"><div><dt>Блюда</dt><dd>${rub(dishes)}</dd></div><div><dt>Доставка</dt><dd>${rub(order.deliveryFee)}</dd></div></dl>`;
+  return `<ul class="order-lines">${order.lines.map((line) => `<li><span>${line.quantity} × ${e(line.name)}${line.option ? ` <small class="meta">· ${e(line.option)}</small>` : ''}</span><strong>${rub(Number(line.price) * line.quantity)}</strong></li>`).join('')}</ul>
+    <dl class="totals"><div><dt>Блюда</dt><dd>${rub(dishes)}</dd></div>
+    ${Number.isInteger(order.distanceM) ? `<div><dt>Расстояние (условно)</dt><dd>${formatDistance(order.distanceM)}</dd></div>` : ''}
+    <div><dt>Доставка</dt><dd>${order.deliveryFee === 0 ? 'Бесплатно' : rub(order.deliveryFee)}</dd></div></dl>`;
 }
 function renderOrders() {
   const region = document.querySelector('#orders-region');
@@ -476,7 +477,8 @@ function renderQueue() {
 function staffOrder(order) {
   const customer = order.customer;
   const next = nextAction[order.status];
-  return `<header class="detail-heading"><div><p class="meta">${orderNumber(order)} · ${formatDate(order.createdAt)}</p><h2>${e(zones[customer.zone] || 'Место доставки')}</h2><p>${e(customer.address || locationText(customer))}</p></div>${status(order)}</header>
+  const address = displayAddress(customer);
+  return `<header class="detail-heading"><div><p class="meta">${orderNumber(order)} · ${formatDate(order.createdAt)}</p><h2>${e(zones[customer.zone] || 'Место доставки')}</h2>${address ? `<p>${e(address)}</p>` : ''}</div>${status(order)}</header>
     ${customer.phone ? `<p><strong>Телефон</strong> ${e(customer.phone)}</p>` : ''}
     ${customer.comment ? `<p class="notice"><strong>Комментарий</strong><br>${e(customer.comment)}</p>` : ''}
     <h3>Состав заказа</h3>${orderItems(order)}
@@ -489,7 +491,7 @@ function staffOrder(order) {
 function endOrder(id, finalStatus) {
   const reject = finalStatus === 'rejected';
   dialog(reject ? 'Отклонить заказ?' : 'Отменить заказ?',
-    `<form id="end-form" data-form="end-order" data-id="${e(id)}" data-status="${finalStatus}"><label class="field"><span>Причина для покупателя</span>${staticDemo ? '<select required name="reason"><option value="">Выберите учебную причину</option><option>Блюдо закончилось</option><option>Отмена по просьбе покупателя</option></select>' : '<textarea rows="3" maxlength="500" required name="reason"></textarea>'}</label><p class="form-error" data-error role="alert" hidden></p></form>`,
+    `<form id="end-form" data-form="end-order" data-id="${e(id)}" data-status="${finalStatus}"><label class="field"><span>Причина для покупателя</span><textarea rows="3" maxlength="500" required name="reason"></textarea></label><p class="form-error" data-error role="alert" hidden></p></form>`,
     `<button class="button secondary" type="button" data-action="close">Назад</button><button class="button primary danger" form="end-form" type="submit">${reject ? 'Отклонить' : 'Отменить заказ'}</button>`, 'reject');
 }
 async function statusChange(id, next, reason) {
@@ -614,10 +616,10 @@ async function refresh(showError = false) {
     await Promise.all([refreshMenu(), refreshOrders()]);
     if (unavailable) {
       unavailable = false;
-      announce('Связь с кафе восстановлена.');
+      announce('Данные обновлены.');
     }
   } catch {
-    if (!unavailable || showError) announce('Нет связи с кафе. Повторяем подключение.');
+    if (!unavailable || showError) announce('Не удалось обновить данные. Повторяем загрузку.');
     unavailable = true;
   }
 }
@@ -661,6 +663,15 @@ document.addEventListener('click', async (event) => {
     else if (action === 'cart') showCart();
     else if (action === 'checkout') deliveryForm(true);
     else if (action === 'location') deliveryForm();
+    else if (action === 'dismiss-preview') {
+      document.querySelector('#preview-notice').hidden = true;
+      try { sessionStorage.setItem('plow-preview-dismissed', '1'); } catch {}
+    } else if (action === 'example-address') {
+      const input = sheet.querySelector('[name="address"]');
+      input.value = exampleAddress;
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+      input.focus();
+    }
     else if (action === 'close') sheet.close();
     else if (action === 'repeat') repeatOrder(id);
     else if (action === 'theme' || action === 'set-theme') {
@@ -710,15 +721,16 @@ document.addEventListener('input', (event) => {
     renderProducts();
   } else if (input.id === 'stock-search') {
     renderStock();
-  } else if (input.form?.dataset.form === 'checkout') {
-    checkoutDraft = deliveryValues(input.form);
+  } else if (['checkout', 'location'].includes(input.form?.dataset.form)) {
+    if (input.form.dataset.form === 'checkout') checkoutDraft = deliveryValues(input.form);
+    if (input.name === 'address') updateDeliveryForm(input.form, true);
   }
 });
 document.addEventListener('change', (event) => {
   const field = event.target;
   const mode = field.form?.dataset.form;
   if (['checkout','location'].includes(mode) && field.name === 'zone') {
-    const values = {...deliveryValues(field.form), address: ''};
+    const values = {...deliveryValues(field.form), address: '', comment: ''};
     if (mode === 'checkout') checkoutDraft = values;
     deliveryForm(mode === 'checkout', values);
     sheet.querySelector('input[name="zone"]:checked')?.focus();
@@ -736,7 +748,8 @@ document.addEventListener('submit', async (event) => {
   if (!['dish', 'location', 'checkout', 'end-order'].includes(task)) return;
   event.preventDefault();
   const submitter = event.submitter;
-  if (submitter?.disabled) return;
+  if (submitter?.disabled || form.dataset.submitting === 'true') return;
+  form.dataset.submitting = 'true';
   if (submitter) submitter.disabled = true;
   const values = Object.fromEntries(new FormData(form));
   try {
@@ -747,7 +760,8 @@ document.addEventListener('submit', async (event) => {
       }
     } else if (task === 'location') {
       const place = deliveryValues(form);
-      if (!place.address) throw new Error('Укажите место доставки.');
+      const {issue} = deliveryQuote(catalog.settings, place);
+      if (issue) throw new Error(issue);
       rememberPlace(place);
       checkoutDraft = null;
       if (view === 'profile') renderCustomer();
@@ -755,7 +769,6 @@ document.addEventListener('submit', async (event) => {
       announce('Место доставки выбрано.');
     } else if (task === 'checkout') {
       const { remember, ...customer } = deliveryValues(form);
-      if (!customer.address) throw new Error('Укажите место доставки.');
       pendingRequest ??= makeId();
       save('pending-request', pendingRequest);
       const { order } = await api('/api/orders', 'POST', {customer, requestId: pendingRequest, ...checkoutQuote});
@@ -768,7 +781,7 @@ document.addEventListener('submit', async (event) => {
       orders = [order, ...orders.filter((row) => row.id !== order.id)];
       sheet.close();
       go('orders');
-      announce(session.preview ? 'Демо-заказ отправлен.' : 'Заказ отправлен в кафе.');
+      announce('Заказ оформлен.');
       await refreshOrders(true);
     } else if (task === 'end-order') {
       const reason = values.reason.trim();
@@ -782,7 +795,7 @@ document.addEventListener('submit', async (event) => {
         const previous = checkoutQuote;
         const values = deliveryValues(form);
         await refreshMenu(true);
-        const next = currentQuote(values.zone);
+        const next = currentQuote(deliveryQuote(catalog.settings, values));
         const changed = JSON.stringify(previous) !== JSON.stringify(next);
         const message = changed
           ? 'Цены или тариф изменились. ' + (next.expectedTotalCents === null ? 'Проверьте направление доставки.' : 'Новый итог — ' + rub(next.expectedTotalCents / 100) + '. Проверьте сумму и подтвердите заказ ещё раз.')
@@ -793,7 +806,10 @@ document.addEventListener('submit', async (event) => {
     }
     report(error, form);
   }
-  finally { if (submitter?.isConnected) submitter.disabled = false; }
+  finally {
+    delete form.dataset.submitting;
+    if (submitter?.isConnected) submitter.disabled = false;
+  }
 });
 
 async function start() {
@@ -804,7 +820,10 @@ async function start() {
       const response = await fetch('./catalog.json');
       if (!response.ok) throw new Error('Каталог временно недоступен.');
       store = createDemoStore(await response.json(), localStorage, role);
-      session = {role, preview: true, accountScope: 'pages', telegramId: '990000001'};
+      session = {role, preview: true, accountScope: 'pages'};
+      let dismissed = false;
+      try { dismissed = sessionStorage.getItem('plow-preview-dismissed') === '1'; } catch {}
+      document.querySelector('#preview-notice').hidden = dismissed;
     } else {
       const launch = new URLSearchParams(location.hash.slice(1));
       const initData = webApp?.initData || launch.get('tgWebAppData');
@@ -817,6 +836,8 @@ async function start() {
     cart = data('cart', []);
     if (!Array.isArray(cart)) cart = [];
     delivery = data('delivery', {}) || {};
+    if (delivery.zone === 'continent') delivery.address = '';
+    if (delivery.zone === 'district' && !exampleRoute(delivery.address)) delivery = {};
     pendingRequest = data('pending-request', null);
     applyTheme();
     renderHeader();

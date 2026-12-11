@@ -1,14 +1,12 @@
+import {defaultTariffs, deliveryQuote, exampleRoute, MAX_PREVIEW_DISTANCE_M, validateTariffs} from './delivery.mjs';
+
 export const DEMO_STATE_KEY = 'plow-pages-classic-v2';
 
 const defaults = {
   opening: '', deliveryEnabled: true, continentEnabled: true, districtEnabled: true,
-  districtFee: null, minimum: 0, deliveryStart: '', deliveryEnd: '', deliveryNote: '', contact: '',
+  districtMaxM: MAX_PREVIEW_DISTANCE_M, districtTariffs: defaultTariffs,
+  minimum: 0, deliveryStart: '', deliveryEnd: '', deliveryNote: '', contact: '',
 };
-const demoPlaces = {
-  continent: ['Демо-магазин «Пример»', 'Демо-стойка у входа'],
-  district: ['Учебная улица, дом 1, офис 2', 'Демо-проспект, дом 3, квартира 4'],
-};
-const demoComments = ['', 'Встретим у входа', 'Передать у стойки'];
 const quoteChanged = 'Стоимость изменилась. Проверьте сумму и подтвердите заказ ещё раз.';
 const nextStatus = { sent: 'accepted', accepted: 'preparing', preparing: 'delivering', delivering: 'delivered' };
 const moscowDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' });
@@ -48,28 +46,37 @@ function readState(storage) {
   try {
     raw = storage.getItem(DEMO_STATE_KEY);
   } catch {
-    assert(false, 'Разрешите браузеру сохранять данные для этой демонстрации.', 503);
+    assert(false, 'Разрешите браузеру сохранять данные приложения.', 503);
   }
   if (raw === null) return null;
   let state;
   try {
     state = JSON.parse(raw);
   } catch {
-    assert(false, 'Данные демо не удалось прочитать. Сбросьте их в панели владельца.', 503);
+    assert(false, 'Не удалось прочитать сохранённые данные.', 503);
   }
   assert(Array.isArray(state?.menu?.items) && Array.isArray(state.menu.categories)
     && state.menu.settings && Array.isArray(state.orders) && Number.isSafeInteger(state.nextOrder),
-    'Данные демо не удалось прочитать. Сбросьте их в панели владельца.', 503);
+    'Не удалось прочитать сохранённые данные.', 503);
+  if (!state.menu.settings.districtTariffs) {
+    state.menu.settings.districtMaxM = MAX_PREVIEW_DISTANCE_M;
+    state.menu.settings.districtTariffs = structuredClone(defaultTariffs);
+    delete state.menu.settings.districtFee;
+  }
+  if (state.menu.settings.contact === 'Демо-контакт кафе') state.menu.settings.contact = '';
+  for (const person of state.staff ?? []) {
+    if (person.label === 'Демо-сотрудник') person.label = 'Сотрудник';
+  }
   return state;
 }
 
 function normalizeCustomer(value) {
   object(value);
-  assert(Object.hasOwn(demoPlaces, value.zone), 'Выберите направление доставки.');
-  assert(demoPlaces[value.zone].includes(value.address), 'Для показа выберите демонстрационное место.');
-  const comment = value.comment || '';
-  assert(demoComments.includes(comment), 'Выберите пример комментария.');
-  return { zone: value.zone, address: value.address, comment };
+  assert(['continent', 'district'].includes(value.zone), 'Выберите направление доставки.');
+  const district = value.zone === 'district';
+  const address = district ? field(value.address, 'Адрес доставки', 240, true) : '';
+  const route = district ? exampleRoute(address) : null;
+  return {zone: value.zone, address: route?.address ?? address, comment: field(value.comment, 'Комментарий', 500)};
 }
 
 function normalizeLines(value) {
@@ -100,18 +107,9 @@ function createOrder(state, input) {
     return { order: existing.order };
   }
 
-  assert(state.menu.settings.deliveryEnabled, 'Доставка сейчас отключена.', 409);
   const settings = state.menu.settings;
-  const district = customer.zone === 'district';
-  assert(district ? settings.districtEnabled && settings.districtFee > 0 : settings.continentEnabled,
-    'Доставка по этому направлению сейчас недоступна.', 409);
-  if (settings.deliveryStart && settings.deliveryEnd) {
-    const time = new Intl.DateTimeFormat('en-GB', { timeZone:'Europe/Moscow', hour:'2-digit', minute:'2-digit' }).format(new Date());
-    const { deliveryStart: start, deliveryEnd: end } = settings;
-    const inHours = start < end ? time >= start && time < end : time >= start || time < end;
-    assert(inHours, 'Сейчас вне часов доставки.', 409);
-  }
-  const deliveryCents = district ? money(settings.districtFee, 'Доставка') : 0;
+  const {feeCents: deliveryCents, distanceM, issue} = deliveryQuote(settings, customer);
+  assert(!issue, issue, 409);
   assert(input.expectedFeeCents === deliveryCents, quoteChanged, 409);
   let totalCents = deliveryCents;
   const lines = requestedLines.map((line, index) => {
@@ -132,7 +130,7 @@ function createOrder(state, input) {
   const id = String(state.nextOrder++);
   const createdAt = new Date().toISOString();
   const order = {
-    id, number: `DEMO-${id.padStart(4, '0')}`, status: 'sent', createdAt, customer, lines,
+    id, number: id.padStart(4, '0'), status: 'sent', createdAt, customer, lines, distanceM,
     subtotal: (totalCents - deliveryCents) / 100, total: totalCents / 100, deliveryFee: deliveryCents / 100,
     history: [{ status: 'sent', at: createdAt, reason: null }],
   };
@@ -146,9 +144,6 @@ function editStatus(state, id, input) {
   const status = field(input.status, 'Статус', 30, true);
   const needsReason = status === 'cancelled' || status === 'rejected';
   const reason = needsReason ? field(input.reason, 'Причина', 500, true) : null;
-  if (needsReason) {
-    assert(['Блюдо закончилось','Отмена по просьбе покупателя'].includes(reason), 'Выберите демонстрационную причину.');
-  }
   if (status === order.status && reason === order.history.at(-1).reason) return { order };
   assert(nextStatus[order.status] === status || (status === 'rejected' && order.status === 'sent')
     || (status === 'cancelled' && Object.hasOwn(nextStatus, order.status)), 'Этот переход статуса недоступен.', 409);
@@ -163,17 +158,18 @@ function editSettings(menu, input) {
   const end = field(values.deliveryEnd, 'Окончание доставки', 5);
   const validTime = /^([01]\d|2[0-3]):[0-5]\d$/;
   assert((!start && !end) || (validTime.test(start) && validTime.test(end)), 'Укажите начало и конец интервала.');
-  assert(['','Демо-контакт кафе'].includes(values.contact), 'Выберите демонстрационный контакт кафе.');
+  const tariffIssue = validateTariffs(values.districtMaxM, values.districtTariffs);
+  assert(!tariffIssue, tariffIssue);
   menu.settings = {
     opening: field(values.opening, 'Часы работы', 140), contact: field(values.contact, 'Контакт', 140),
     deliveryEnabled: flag(values.deliveryEnabled, 'Приём заказов'),
     continentEnabled: flag(values.continentEnabled, 'Доставка в ТЦ'),
     districtEnabled: flag(values.districtEnabled, 'Доставка по району'),
-    districtFee: values.districtFee == null ? null : money(values.districtFee, 'Тариф') / 100,
+    districtMaxM: values.districtMaxM,
+    districtTariffs: [...values.districtTariffs].sort((a, b) => a.fromM - b.fromM),
     minimum: money(values.minimum, 'Минимальная сумма') / 100, deliveryStart:start, deliveryEnd:end,
     deliveryNote: field(values.deliveryNote, 'Условия доставки', 300),
   };
-  assert(menu.settings.districtFee === null || menu.settings.districtFee > 0, 'Укажите положительный тариф.');
   return { settings: menu.settings };
 }
 
@@ -259,7 +255,7 @@ export function createDemoStore(seed, storage = globalThis.localStorage, role = 
   const initialMenu = {
     ...structuredClone(seed),
     items: seed.items.map((item, index) => ({ options: [], active: true, stopped: false, archived: false, position:index, ...item })),
-    settings: { ...defaults },
+    settings: structuredClone(defaults),
   };
   function stateForRequest() {
     return readState(storage) ?? { menu: structuredClone(initialMenu), orders: [], nextOrder: 1, staff: [] };
@@ -272,7 +268,7 @@ export function createDemoStore(seed, storage = globalThis.localStorage, role = 
     }
     if (method === 'GET' && path === '/api/session') return {preview:true, role};
     if (method === 'POST' && path === '/api/admin/reset') {
-      assert(body?.confirm === true, 'Подтвердите сброс демонстрационных данных.');
+      assert(body?.confirm === true, 'Подтвердите сброс сохранённых данных.');
       let deleted = 0;
       try {
         deleted = readState(storage)?.orders.length ?? 0;
@@ -282,7 +278,7 @@ export function createDemoStore(seed, storage = globalThis.localStorage, role = 
       try {
         storage.removeItem(DEMO_STATE_KEY);
       } catch {
-        assert(false, 'Не удалось сбросить данные демо.', 503);
+        assert(false, 'Не удалось сбросить сохранённые данные.', 503);
       }
       return { deleted };
     }
@@ -313,9 +309,9 @@ export function createDemoStore(seed, storage = globalThis.localStorage, role = 
       return { photo:input.data };
     } else if (method === 'POST' && path === '/api/admin/staff') {
       const id = String(input.id);
-      assert(/^990000[0-9]{3}$/.test(id), 'Выберите демонстрационного сотрудника.');
+      assert(/^990000[0-9]{3}$/.test(id), 'Проверьте номер сотрудника.');
       assert(!state.staff.some(person => person.id === id), 'Доступ уже добавлен.', 409);
-      state.staff.push({id, label:'Демо-сотрудник'});
+      state.staff.push({id, label:field(input.label ?? 'Сотрудник', 'Имя сотрудника', 80, true)});
       result = {staff:state.staff};
     } else if (method === 'DELETE' && path.startsWith('/api/admin/staff/')) {
       state.staff = state.staff.filter(person => person.id !== path.split('/').pop());
@@ -332,7 +328,7 @@ export function createDemoStore(seed, storage = globalThis.localStorage, role = 
     try {
       storage.setItem(DEMO_STATE_KEY, JSON.stringify(state));
     } catch {
-      assert(false, 'Не удалось сохранить данные демо. Проверьте настройки хранения браузера.', 503);
+      assert(false, 'Не удалось сохранить данные. Проверьте настройки браузера.', 503);
     }
     return result;
   }

@@ -13,6 +13,10 @@
 .owner-workspace .owner-editor { max-width: 730px; gap: 14px; }
 .owner-editor fieldset { display: grid; gap: 8px; }
 .owner-editor legend { font-weight: 650; padding-inline: 5px; }
+.tariff-list { display: grid; gap: 10px; }
+.tariff-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 8px; align-items: end; }
+.tariff-row + .tariff-row { padding-top: 10px; border-top: 1px solid var(--line); }
+.tariff-row input { min-width: 0; width: 100%; }
 .owner-editor input[type="file"] { max-width: 100%; color: var(--text); }
 .owner-photo-preview:not([hidden]) { width: 120px; max-height: 120px; object-fit: cover; border-radius: 8px; }
 .owner-confirm { color: var(--muted); }
@@ -36,6 +40,7 @@
   .owner-workspace .owner-category-line > :last-child, .owner-workspace .owner-staff-line > :last-child { grid-column: auto; }
 }
 @media (max-width: 540px) {
+  .tariff-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .owner-workspace .work-heading h1 { font-size: clamp(29px, 8vw, 40px); }
   .owner-workspace .owner-nav { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); overflow: visible; }
   .owner-workspace .owner-nav button { white-space: normal; gap: 0; min-width: 0; line-height: 1.15; }

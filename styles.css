@@ -1090,6 +1090,21 @@ tr.inventory-row { display: table-row; }
 }
 
 .delivery-form { display: grid; gap: 15px; }
+.delivery-address { display: grid; gap: 4px; }
+.address-example, .preview-notice button { border: 0; background: transparent; color: inherit; cursor: pointer; }
+.address-example { justify-self: start; min-height: 36px; padding: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+#delivery-summary:empty { display: none; }
+.preview-notice:not([hidden]) {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 12px;
+  background: var(--selected);
+  color: var(--selected-text);
+  font-size: 13px;
+}
+.preview-notice button { flex: 0 0 36px; min-height: 36px; font-size: 20px; }
 .delivery-zones { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; border: 0; padding: 0; }
 .delivery-zones legend { margin-bottom: 7px; padding: 0; font-size: 13px; font-weight: 650; }
 .zone-option { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; }
