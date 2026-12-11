@@ -1,6 +1,15 @@
-export const DEMO_STATE_KEY = 'plow-pages-v1-state';
+export const DEMO_STATE_KEY = 'plow-pages-classic-v2';
 
-const defaults = { opening: '', deliveryEnabled: true, deliveryFee: 0, deliveryNote: '' };
+const defaults = {
+  opening: '', deliveryEnabled: true, continentEnabled: true, districtEnabled: true,
+  districtFee: null, minimum: 0, deliveryStart: '', deliveryEnd: '', deliveryNote: '', contact: '',
+};
+const demoPlaces = {
+  continent: ['Демо-магазин «Пример»', 'Демо-стойка у входа'],
+  district: ['Учебная улица, дом 1, офис 2', 'Демо-проспект, дом 3, квартира 4'],
+};
+const demoComments = ['', 'Встретим у входа', 'Передать у стойки'];
+const quoteChanged = 'Стоимость изменилась. Проверьте сумму и подтвердите заказ ещё раз.';
 const nextStatus = { sent: 'accepted', accepted: 'preparing', preparing: 'delivering', delivering: 'delivered' };
 const moscowDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' });
 
@@ -56,14 +65,11 @@ function readState(storage) {
 
 function normalizeCustomer(value) {
   object(value);
-  return {
-    name: field(value.name, 'Имя', 80, true),
-    pavilion: field(value.pavilion, 'Павильон', 40, true),
-    floor: field(value.floor, 'Этаж', 40),
-    sector: field(value.sector, 'Ряд или сектор', 60),
-    phone: field(value.phone, 'Телефон', 40),
-    comment: field(value.comment, 'Комментарий', 500),
-  };
+  assert(Object.hasOwn(demoPlaces, value.zone), 'Выберите направление доставки.');
+  assert(demoPlaces[value.zone].includes(value.address), 'Для показа выберите демонстрационное место.');
+  const comment = value.comment || '';
+  assert(demoComments.includes(comment), 'Выберите пример комментария.');
+  return { zone: value.zone, address: value.address, comment };
 }
 
 function normalizeLines(value) {
@@ -86,22 +92,35 @@ function createOrder(state, input) {
   const requestId = field(input.requestId, 'Ключ запроса', 120, true);
   const customer = normalizeCustomer(input.customer);
   const requestedLines = normalizeLines(input.lines);
-  const fingerprint = JSON.stringify({ customer, lines: requestedLines });
   const existing = state.orders.find((entry) => entry.requestId === requestId);
   if (existing) {
-    assert(existing.fingerprint === fingerprint, 'Заказ с этим ключом уже был отправлен.', 409);
+    const original = existing.order;
+    const sameLines = JSON.stringify(normalizeLines(original.lines)) === JSON.stringify(requestedLines);
+    assert(JSON.stringify(original.customer) === JSON.stringify(customer) && sameLines, 'Заказ с этим ключом уже был отправлен.', 409);
     return { order: existing.order };
   }
 
   assert(state.menu.settings.deliveryEnabled, 'Доставка сейчас отключена.', 409);
-  const deliveryCents = money(state.menu.settings.deliveryFee, 'Доставка');
+  const settings = state.menu.settings;
+  const district = customer.zone === 'district';
+  assert(district ? settings.districtEnabled && settings.districtFee > 0 : settings.continentEnabled,
+    'Доставка по этому направлению сейчас недоступна.', 409);
+  if (settings.deliveryStart && settings.deliveryEnd) {
+    const time = new Intl.DateTimeFormat('en-GB', { timeZone:'Europe/Moscow', hour:'2-digit', minute:'2-digit' }).format(new Date());
+    const { deliveryStart: start, deliveryEnd: end } = settings;
+    const inHours = start < end ? time >= start && time < end : time >= start || time < end;
+    assert(inHours, 'Сейчас вне часов доставки.', 409);
+  }
+  const deliveryCents = district ? money(settings.districtFee, 'Доставка') : 0;
+  assert(input.expectedFeeCents === deliveryCents, quoteChanged, 409);
   let totalCents = deliveryCents;
-  const lines = requestedLines.map((line) => {
+  const lines = requestedLines.map((line, index) => {
     const item = state.menu.items.find(({ id }) => id === line.id);
-    assert(item?.active && !item.stopped, item ? `«${item.name}» сейчас недоступно.` : 'Блюдо больше недоступно.', 409);
+    assert(item?.active && !item.archived && !item.stopped, item ? `«${item.name}» сейчас недоступно.` : 'Блюдо больше недоступно.', 409);
     const variant = item.options.find((option) => option.name === line.option);
     assert(item.options.length ? variant : !line.option, `Проверьте вариант блюда «${item.name}».`, 409);
     const cents = money(item.price, 'Цена') + money(variant?.priceDelta ?? 0, 'Доплата');
+    assert(input.lines[index].expectedPriceCents === cents, quoteChanged, 409);
     totalCents += cents * line.quantity;
     return { ...line, name: item.name, price: cents / 100 };
   });
@@ -109,14 +128,15 @@ function createOrder(state, input) {
     'Укажите сумму, показанную при оформлении.');
   assert(totalCents === input.expectedTotalCents, 'Сумма изменилась. Проверьте новый итог и отправьте заказ ещё раз.', 409);
 
+  assert(totalCents - deliveryCents >= Math.round(settings.minimum * 100), 'Не достигнута минимальная сумма блюд.', 409);
   const id = String(state.nextOrder++);
   const createdAt = new Date().toISOString();
   const order = {
     id, number: `DEMO-${id.padStart(4, '0')}`, status: 'sent', createdAt, customer, lines,
-    total: totalCents / 100, deliveryFee: deliveryCents / 100,
+    subtotal: (totalCents - deliveryCents) / 100, total: totalCents / 100, deliveryFee: deliveryCents / 100,
     history: [{ status: 'sent', at: createdAt, reason: null }],
   };
-  state.orders.unshift({ requestId, fingerprint, order });
+  state.orders.unshift({ requestId, order });
   return { order };
 }
 
@@ -124,7 +144,11 @@ function editStatus(state, id, input) {
   const order = state.orders.find((entry) => entry.order.id === id)?.order;
   assert(order, 'Заказ не найден.', 404);
   const status = field(input.status, 'Статус', 30, true);
-  const reason = field(input.reason, 'Причина', 500, status === 'cancelled' || status === 'rejected') || null;
+  const needsReason = status === 'cancelled' || status === 'rejected';
+  const reason = needsReason ? field(input.reason, 'Причина', 500, true) : null;
+  if (needsReason) {
+    assert(['Блюдо закончилось','Отмена по просьбе покупателя'].includes(reason), 'Выберите демонстрационную причину.');
+  }
   if (status === order.status && reason === order.history.at(-1).reason) return { order };
   assert(nextStatus[order.status] === status || (status === 'rejected' && order.status === 'sent')
     || (status === 'cancelled' && Object.hasOwn(nextStatus, order.status)), 'Этот переход статуса недоступен.', 409);
@@ -135,12 +159,21 @@ function editStatus(state, id, input) {
 
 function editSettings(menu, input) {
   const values = { ...menu.settings, ...input };
+  const start = field(values.deliveryStart, 'Начало доставки', 5);
+  const end = field(values.deliveryEnd, 'Окончание доставки', 5);
+  const validTime = /^([01]\d|2[0-3]):[0-5]\d$/;
+  assert((!start && !end) || (validTime.test(start) && validTime.test(end)), 'Укажите начало и конец интервала.');
+  assert(['','Демо-контакт кафе'].includes(values.contact), 'Выберите демонстрационный контакт кафе.');
   menu.settings = {
-    opening: field(values.opening, 'Часы работы', 140),
-    deliveryEnabled: flag(values.deliveryEnabled, 'Доступность доставки'),
-    deliveryFee: money(values.deliveryFee, 'Стоимость доставки') / 100,
+    opening: field(values.opening, 'Часы работы', 140), contact: field(values.contact, 'Контакт', 140),
+    deliveryEnabled: flag(values.deliveryEnabled, 'Приём заказов'),
+    continentEnabled: flag(values.continentEnabled, 'Доставка в ТЦ'),
+    districtEnabled: flag(values.districtEnabled, 'Доставка по району'),
+    districtFee: values.districtFee == null ? null : money(values.districtFee, 'Тариф') / 100,
+    minimum: money(values.minimum, 'Минимальная сумма') / 100, deliveryStart:start, deliveryEnd:end,
     deliveryNote: field(values.deliveryNote, 'Условия доставки', 300),
   };
+  assert(menu.settings.districtFee === null || menu.settings.districtFee > 0, 'Укажите положительный тариф.');
   return { settings: menu.settings };
 }
 
@@ -164,8 +197,8 @@ function editMenu(menu, resource, id, input) {
   const fields = { ...existing, ...input };
   const categoryId = field(fields.categoryId, 'Категория', 100, true);
   assert(menu.categories.some((entry) => entry.id === categoryId), 'Категория не найдена.');
-  const photo = field(fields.photo, 'Фотография', 240);
-  assert(!photo || /^(?:\.?\/)?assets\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:png|jpe?g|webp|avif)$/i.test(photo),
+  const photo = field(fields.photo, 'Фотография', 1400000);
+  assert(!photo || /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(photo) || /^(?:\.?\/)?assets\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:png|jpe?g|webp|avif)$/i.test(photo),
     'Укажите путь к фотографии внутри assets.');
   assert(Array.isArray(fields.options) && fields.options.length <= 30, 'Слишком много вариантов блюда.');
   const options = fields.options.map((option) => {
@@ -175,6 +208,7 @@ function editMenu(menu, resource, id, input) {
   assert(new Set(options.map(({ name }) => name)).size === options.length, 'Названия вариантов должны различаться.');
   list[index] = {
     id: itemId, categoryId,
+    position: fields.position ?? index, archived: flag(fields.archived ?? false, 'Архив'),
     name: field(fields.name, 'Название блюда', 140, true),
     price: money(fields.price, 'Цена') / 100,
     photo: photo || null,
@@ -185,33 +219,58 @@ function editMenu(menu, resource, id, input) {
     active: flag(fields.active, 'Доступность'),
     stopped: flag(fields.stopped, 'Стоп-лист'),
   };
-  return { item: list[index] };
+  assert(Number.isSafeInteger(list[index].position) && list[index].position >= 0, 'Проверьте порядок.');
+  const item = list[index];
+  if (Object.hasOwn(input,'position')) {
+    const ordered = list.filter(entry => entry.id !== item.id).sort((a,b) => a.position-b.position);
+    ordered.splice(Math.min(item.position,ordered.length),0,item);
+    ordered.forEach((entry,position) => { entry.position = position; });
+  }
+  return { item };
 }
 
-function statsToday(orders) {
+function orderHistory(orders, query) {
+  const from = query.get('from') || '';
+  const to = query.get('to') || '';
+  const validDay = /^\d{4}-\d{2}-\d{2}$/;
+  assert((!from || validDay.test(from)) && (!to || validDay.test(to)) && (!from || !to || from <= to),
+    'Проверьте даты периода.');
+  const inPeriod = date => (!from || date >= from) && (!to || date <= to);
   const today = moscowDay.format(new Date());
-  let todayCount = 0;
-  let completedCents = 0;
+  let todayCount = 0, todayCents = 0, completedCount = 0, completedCents = 0;
+  const selected = [];
   for (const order of orders) {
-    if (moscowDay.format(new Date(order.createdAt)) === today) todayCount++;
-    if (order.status === 'delivered' && moscowDay.format(new Date(order.history.at(-1).at)) === today) {
-      completedCents += Math.round(order.total * 100);
+    const created = moscowDay.format(new Date(order.createdAt));
+    if (created === today) todayCount++;
+    if (inPeriod(created)) selected.push(order);
+    if (order.status !== 'delivered') continue;
+    const delivered = moscowDay.format(new Date(order.history.at(-1).at));
+    const cents = Math.round(order.total * 100);
+    if (delivered === today) todayCents += cents;
+    if (inPeriod(delivered)) {
+      completedCount++;
+      completedCents += cents;
     }
   }
-  return { todayCount, todayCompletedTotal: completedCents / 100 };
+  return {orders:selected, stats:{todayCount, todayCompletedTotal:todayCents / 100, completedCount, completedTotal:completedCents / 100}};
 }
 
-export function createDemoStore(seed, storage = globalThis.localStorage) {
-  const initialMenu = structuredClone({
-    ...seed,
-    items: seed.items.map((item) => ({ options: [], active: true, stopped: false, ...item })),
-    settings: { ...defaults, ...seed.settings },
-  });
+export function createDemoStore(seed, storage = globalThis.localStorage, role = 'customer') {
+  const initialMenu = {
+    ...structuredClone(seed),
+    items: seed.items.map((item, index) => ({ options: [], active: true, stopped: false, archived: false, position:index, ...item })),
+    settings: { ...defaults },
+  };
   function stateForRequest() {
-    return readState(storage) ?? { menu: structuredClone(initialMenu), orders: [], nextOrder: 1 };
+    return readState(storage) ?? { menu: structuredClone(initialMenu), orders: [], nextOrder: 1, staff: [] };
   }
 
   function execute(path, method, query, body) {
+    if (path.startsWith('/api/admin/')) assert(role === 'owner', 'Нужны права владельца.', 403);
+    if (path.startsWith('/api/staff/') || query.has('staff') || (method === 'PATCH' && path.startsWith('/api/orders/'))) {
+      assert(role === 'owner' || role === 'staff', 'Нужны права сотрудника.', 403);
+    }
+    if (method === 'GET' && path === '/api/session') return {preview:true, role};
     if (method === 'POST' && path === '/api/admin/reset') {
       assert(body?.confirm === true, 'Подтвердите сброс демонстрационных данных.');
       let deleted = 0;
@@ -229,21 +288,44 @@ export function createDemoStore(seed, storage = globalThis.localStorage) {
     }
 
     const state = stateForRequest();
-    if (method === 'GET' && path === '/api/menu') return state.menu;
+    if (method === 'GET' && path === '/api/menu') {
+      const items = state.menu.items.filter(i => role === 'owner' || (!i.archived && (role === 'staff' || i.active)));
+      return { ...state.menu, items:items.sort((a,b) => a.position-b.position) };
+    }
+    if (method === 'GET' && path === '/api/admin/staff') return {staff:state.staff};
     if (method === 'GET' && path === '/api/orders') {
       const orders = state.orders.map((entry) => entry.order);
-      return query.has('staff') ? { orders, stats: statsToday(orders) } : { orders };
+      return query.has('staff') ? orderHistory(orders, query) : { orders };
     }
 
-    assert(method === 'POST' || method === 'PATCH', 'Действие не найдено.', 404);
-    const input = object(body);
+    assert(['POST','PATCH','DELETE'].includes(method), 'Действие не найдено.', 404);
+    const input = object(body ?? {});
     const orderPath = path.match(/^\/api\/orders\/(\d{1,15})$/);
     const menuPath = path.match(/^\/api\/admin\/(items|categories)(?:\/([A-Za-z0-9_-]+))?$/);
     let result;
     if (method === 'POST' && path === '/api/orders') result = createOrder(state, input);
     else if (method === 'PATCH' && orderPath) result = editStatus(state, orderPath[1], input);
     else if (method === 'PATCH' && path === '/api/admin/settings') result = editSettings(state.menu, input);
-    else if (menuPath && method === (menuPath[2] ? 'PATCH' : 'POST')) {
+    else if (method === 'PATCH' && path.startsWith('/api/staff/items/')) {
+      result = editMenu(state.menu, 'items', path.split('/').pop(), {stopped:flag(input.stopped,'Стоп-лист')});
+    } else if (method === 'POST' && path === '/api/admin/photos') {
+      assert(typeof input.data === 'string' && input.data.length <= 1400000 && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(input.data), 'Выберите фотографию JPEG.');
+      return { photo:input.data };
+    } else if (method === 'POST' && path === '/api/admin/staff') {
+      const id = String(input.id);
+      assert(/^990000[0-9]{3}$/.test(id), 'Выберите демонстрационного сотрудника.');
+      assert(!state.staff.some(person => person.id === id), 'Доступ уже добавлен.', 409);
+      state.staff.push({id, label:'Демо-сотрудник'});
+      result = {staff:state.staff};
+    } else if (method === 'DELETE' && path.startsWith('/api/admin/staff/')) {
+      state.staff = state.staff.filter(person => person.id !== path.split('/').pop());
+      result = {staff:state.staff};
+    } else if (menuPath && method === 'DELETE' && menuPath[1] === 'categories') {
+      const id = menuPath[2];
+      assert(!state.menu.items.some(i => i.categoryId === id), 'В категории ещё есть блюда.', 409);
+      state.menu.categories = state.menu.categories.filter(c => c.id !== id);
+      result = {deleted:true};
+    } else if (menuPath && method === (menuPath[2] ? 'PATCH' : 'POST')) {
       result = editMenu(state.menu, menuPath[1], menuPath[2], input);
     } else assert(false, 'Действие не найдено.', 404);
 

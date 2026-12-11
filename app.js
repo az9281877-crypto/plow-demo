@@ -1,26 +1,21 @@
-import { createDemoStore, DEMO_STATE_KEY } from './demo-store.mjs';
-
 const main = document.querySelector('#main');
 const topbar = document.querySelector('#top');
 const bottom = document.querySelector('#bottom');
 const sheet = document.querySelector('#sheet');
 const toast = document.querySelector('#toast');
-const params = new URLSearchParams(location.search);
-const variantNames = { classic: 'Classic', signature: 'Signature', urban: 'Urban', crystal: 'Crystal' };
-const roleTitles = { customer: 'Покупатель', staff: 'Сотрудник', owner: 'Владелец' };
-const design = 'classic';
-const role = Object.hasOwn(roleTitles, params.get('role')) ? params.get('role') : 'customer';
-const appLink = (target) => './app.html?design=' + design + '&amp;role=' + target;
-document.documentElement.dataset.design = design;
-document.documentElement.dataset.role = role;
-document.title = 'PLOW ' + variantNames[design] + ' · ' + roleTitles[role];
-const homeView = design === 'classic' ? 'home' : 'menu';
-const defaultTheme = role === 'customer' && ['signature', 'urban'].includes(design) ? 'light' : 'system';
-const variantFiles = {
-  signature: { load: () => import('./variants/signature.mjs'), style: './variants/signature.css' },
-  urban: { load: () => import('./variants/urban.mjs'), style: './variants/urban.css' },
-  crystal: { load: () => import('./variants/crystal.mjs'), style: './variants/crystal.css' },
-};
+const staticDemo = document.documentElement.dataset.mode === 'demo';
+const roleNames = {customer: 'Покупатель', staff: 'Сотрудник', owner: 'Владелец'};
+const requestedRole = staticDemo ? new URLSearchParams(location.search).get('role') : location.pathname.split('/')[1];
+const role = Object.hasOwn(roleNames, requestedRole) ? requestedRole : 'customer';
+const roleUrl = (target) => staticDemo ? './app.html?role=' + target : target === 'customer' ? '/' : '/' + target;
+let session = {role: null, preview: false};
+let store;
+let storagePrefix = '';
+const zones = {continent: 'ТЦ «Континент»', district: 'Московский район'};
+const demoAddresses = {continent: ['Демо-магазин «Пример»', 'Демо-стойка у входа'], district: ['Учебная улица, дом 1, офис 2', 'Демо-проспект, дом 3, квартира 4']};
+const exampleComments = ['', 'Встретим у входа', 'Передать у стойки'];
+if (role === 'staff') document.title = 'PLOW — заказы кафе';
+if (role === 'owner') document.title = 'PLOW — управление кафе';
 const money = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2, minimumFractionDigits: 0 });
 const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
 const date = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
@@ -32,7 +27,6 @@ const statusFlow = ['sent', 'accepted', 'preparing', 'delivering', 'delivered'];
 const nextAction = { sent: 'Принять заказ', accepted: 'Начать готовить', preparing: 'Передать на доставку', delivering: 'Отметить доставленным' };
 const terminal = new Set(['delivered', 'cancelled', 'rejected']);
 const nav = [['home', 'Главная', 'home'], ['menu', 'Меню', 'menu'], ['orders', 'Заказы', 'receipt'], ['profile', 'Профиль', 'person']];
-const fields = [['pavilion', 'Номер павильона', 'Например, Б-24'], ['floor', 'Этаж', 'Например, 2'], ['sector', 'Ряд или сектор', 'Например, восточный ряд']];
 const paths = {
   home:'M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z',menu:'M5 3v6a3 3 0 0 0 6 0V3M8 3v18m11 0V3c-3 2-4 5-4 10h4',
   receipt:'M5 3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2-3 2zM9 10h6m-6 4h6',person:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8v-2a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v2',
@@ -51,12 +45,11 @@ const e = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<'
 const icon = (name, size = 22) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 const rub = (value) => money.format(Number(value) || 0);
 const formatDate = (value, formatter = date) => value && !Number.isNaN(Date.parse(value)) ? formatter.format(new Date(value)) : '';
-const preferencePrefix = 'plow-pages-v1-ui-';
 const data = (name, fallback) => {
-  try { return JSON.parse(localStorage.getItem(preferencePrefix + name)) ?? fallback; } catch { return fallback; }
+  try { return JSON.parse(storagePrefix && localStorage.getItem(storagePrefix + name)) ?? fallback; } catch { return fallback; }
 };
 function save(name, value) {
-  try { localStorage.setItem(preferencePrefix + name, JSON.stringify(value)); } catch {}
+  try { if (storagePrefix) localStorage.setItem(storagePrefix + name, JSON.stringify(value)); } catch {}
 }
 function makeId() {
   const values = crypto.getRandomValues(new Uint32Array(4));
@@ -64,20 +57,16 @@ function makeId() {
 }
 let catalog = { categories: [], items: [], settings: {} };
 let orders = [];
-let stats = {};
-let view = ['home', 'menu', 'orders', 'profile'].includes(location.hash.slice(1)) ? location.hash.slice(1) : homeView;
-let ownerView = 'items';
+let view = ['menu', 'orders', 'profile'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
 let staffFilter = 'active';
 let category = 'all';
 let search = '';
-let ownerSearch = '';
-let ownerCategory = 'all';
 let selectedOrder = '';
-let cart = data('cart', []);
-let delivery = data('delivery', {});
+let cart = [];
+let delivery = {};
 let checkoutDraft = null;
-let checkoutQuote = 0;
-let pendingRequest = data('pending-request', null);
+let checkoutQuote;
+let pendingRequest;
 let lastOrders = '';
 let lastCatalog = '';
 let menuBusy = false;
@@ -86,15 +75,31 @@ let sheetState = '';
 let toastTimer;
 let audio;
 let knownSent;
-let api;
-let variant;
+let unavailable = false;
 
 function applyTheme() {
-  const theme = data('theme', defaultTheme);
+  const theme = data('theme', 'system');
   if (theme === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
 }
 applyTheme();
+
+async function api(url, method = 'GET', body) {
+  if (staticDemo) return store(url, method, body);
+  const response = await fetch(url, {
+    method,
+    headers: {'X-PLOW-Preview-Role': role, ...(body === undefined ? {} : {'Content-Type': 'application/json'})},
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store',
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(result.error || 'Сервис временно недоступен. Попробуйте ещё раз.');
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
 
 function announce(message) {
   clearTimeout(toastTimer);
@@ -111,7 +116,7 @@ function report(error, scope = document) {
 }
 
 const byId = (id) => catalog.items.find((item) => String(item.id) === String(id));
-const canOrder = (item) => item?.active !== false && !!item && !item.stopped;
+const canOrder = (item) => !!item && item.active !== false && !item.archived && !item.stopped;
 const optionsOf = (item) => Array.isArray(item?.options) ? item.options : [];
 const optionOf = (item, name) => optionsOf(item).find((option) => option.name === name);
 const priceOf = (item, option) => Number(item?.price ?? 0) + Number(optionOf(item, option)?.priceDelta ?? 0);
@@ -120,54 +125,67 @@ const norm = (value) => String(value ?? '').toLocaleLowerCase('ru').replaceAll('
 const totalCount = () => cart.reduce((total, row) => total + row.quantity, 0);
 const cartLines = () => cart.map((row) => ({ ...row, item: byId(row.id) }));
 const subtotal = () => cartLines().reduce((total, row) => total + Math.round(priceOf(row.item, row.option) * 100) * row.quantity, 0) / 100;
-const totalPrice = () => (Math.round(subtotal() * 100) + Math.round(Number(catalog.settings.deliveryFee || 0) * 100)) / 100;
+function feeFor(zone) {
+  if (zone === 'continent') return 0;
+  return Number(catalog.settings.districtFee) > 0 ? Number(catalog.settings.districtFee) : null;
+}
+function zoneIssue(zone) {
+  const settings = catalog.settings;
+  if (settings.deliveryEnabled === false) return 'Кафе временно приостановило приём заказов.';
+  if (zone === 'continent' && settings.continentEnabled === false) return 'Доставка в ТЦ временно выключена.';
+  if (zone === 'district' && settings.districtEnabled === false) return 'Доставка по району временно выключена.';
+  if (zone === 'district' && feeFor(zone) === null) return 'Кафе ещё не указало тариф доставки.';
+  if (settings.deliveryStart && settings.deliveryEnd && settings.deliveryStart !== settings.deliveryEnd) {
+    const now = clock.format(new Date());
+    const open = settings.deliveryStart < settings.deliveryEnd ? now >= settings.deliveryStart && now < settings.deliveryEnd : now >= settings.deliveryStart || now < settings.deliveryEnd;
+    if (!open) return 'Доставка работает с ' + settings.deliveryStart + ' до ' + settings.deliveryEnd + ' по Москве.';
+  }
+  return '';
+}
+function defaultZone() {
+  return !zoneIssue('continent') || zoneIssue('district') ? 'continent' : 'district';
+}
+function locationText(customer) {
+  if (Object.hasOwn(zones, customer?.zone)) return [zones[customer.zone], customer.address].filter(Boolean).join(' · ');
+  return [customer?.pavilion && 'Павильон ' + customer.pavilion, customer?.floor && 'этаж ' + customer.floor, customer?.sector].filter(Boolean).join(', ') || 'Место доставки не указано';
+}
+function currentQuote(zone) {
+  const fee = feeFor(zone);
+  return {
+    lines: cart.map((line) => ({...line, expectedPriceCents: Math.round(priceOf(byId(line.id), line.option) * 100)})),
+    expectedFeeCents: fee === null ? null : Math.round(fee * 100),
+    expectedTotalCents: fee === null ? null : Math.round(subtotal() * 100) + Math.round(fee * 100),
+  };
+}
 const qtyOf = (id) => cart.filter((row) => row.id === id).reduce((sum, row) => sum + row.quantity, 0);
 const status = (order) => `<span class="status-pill" data-status="${e(order.status)}">${e(role === 'staff' && order.status === 'sent' ? 'Новый заказ' : labels[order.status] || order.status)}</span>`;
 const orderNumber = (order) => /^ДЕМО|^DEMO/i.test(String(order.number)) ? e(order.number) : '№ ' + e(order.number);
 const image = (item, className = '', eager = false) => {
-  const photo = item?.photo?.match(/^(?:\.?\/)?(assets\/menu\/[a-z\d._-]+)$/i)?.[1];
-  if (!photo) {
-    return `<div class="${className} image-empty" aria-label="Фото не опубликовано" role="img">${icon('plate', 32)}<span>Фото не опубликовано</span></div>`;
-  }
-  return `<div class="${className}"><img src="./${e(photo)}" alt="${e(item.name)}" ${eager ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" width="480" height="480"></div>`;
+  const photo = item?.photo || '';
+  const menuFile = /^\/?assets\/menu\/[a-z\d._-]+$/i.test(photo);
+  const upload = /^\/uploads\/[a-z\d._-]+$/i.test(photo) || (staticDemo && /^data:image\/(?:jpeg|png|webp);base64,[a-z0-9+/=]+$/i.test(photo));
+  if (!menuFile && !upload) return `<div class="${className} image-empty" aria-label="Фото не опубликовано" role="img">${icon('plate', 32)}<span>Фото не опубликовано</span></div>`;
+  const src = menuFile && staticDemo ? './' + photo.replace(/^\//, '') : photo;
+  return `<div class="${className}"><img src="${e(src)}" alt="${e(item.name)}" ${eager ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" width="480" height="480"></div>`;
 };
 
-function variantContext() {
-  return {
-    e, icon, rub, image, canOrder, optionsOf, stepper, qtyOf, byId, search, view, category,
-    categories: catalog.categories, items: catalog.items, settings: catalog.settings, delivery,
-    activeShortcut, totalCount, subtotal, totalPrice, navItems,
-    menuLayout: design === 'crystal' ? data('crystal-layout', 'photos') : null,
-  };
-}
-function renderDemoStrip() {
-  document.querySelector('#demo-strip').innerHTML = `<div class="demo-strip-inner">
-    <div class="demo-title"><strong>PLOW ${variantNames[design]}</strong><span>Демо в этом браузере</span></div>
-    <nav class="demo-roles" aria-label="Роли демонстрации">${Object.entries(roleTitles).map(([id,title]) =>
-      `<a href="${appLink(id)}" ${role === id ? 'aria-current="page"' : ''}>${title}</a>`).join('')}</nav>
-  </div>`;
-}
 function navItems() {
   return nav.map(([id, label, name]) => `<a href="#${id}" data-view="${id}" ${view === id ? 'aria-current="page"' : ''}>${icon(name)}<span>${label}</span></a>`).join('');
 }
+function roleLinks() {
+  return Object.entries(roleNames).filter(([id]) => id === 'customer' || session.preview || session.role === 'owner' || session.role === id)
+    .map(([id,label]) => `<a href="${roleUrl(id)}" ${role === id ? 'aria-current="page"' : ''}>${label}</a>`).join('');
+}
 function renderHeader() {
-  if (role === 'customer' && variant) {
-    topbar.innerHTML = variant.header(variantContext());
-    return;
-  }
-  const demo = role === 'customer' ? 'Демо-режим' : role === 'staff' ? 'Сотрудник' : 'Владелец';
   topbar.innerHTML = `<div class="top-inner">
-    <a class="brand" href="${appLink('customer')}" aria-label="PLOW, главная"><span class="brand-mark">${icon('brand', 25)}</span><span class="brand-copy"><strong>PLOW</strong><small>Настоящий плов</small></span></a>
-    ${role === 'customer' ? `<nav class="desktop-nav" aria-label="Основная навигация">${navItems()}</nav>` : ''}
-    <div class="top-actions"><span class="demo-label">${demo}</span>${role === 'customer' ? `<button class="button secondary location-button" data-action="location">${icon('pin',18)}<span>${delivery.pavilion ? 'Павильон ' + e(delivery.pavilion) : 'Указать павильон'}</span></button>` : `<button type="button" class="icon-button" aria-label="Сменить тему" data-action="theme">${icon('moon', 20)}</button>`}</div>
-  </div>`;
+    <a class="brand" href="${roleUrl('customer')}" aria-label="PLOW, главная"><span class="brand-mark">${icon('brand', 25)}</span><span class="brand-copy"><strong>PLOW</strong><small>Настоящий плов</small></span></a>
+    ${role === 'customer' ? `<nav class="desktop-nav" aria-label="Основная навигация">${navItems()}</nav>` : `<nav class="desktop-nav role-nav" aria-label="Разделы приложения">${roleLinks()}</nav>`}
+    <div class="top-actions">${session.preview || role !== 'customer' ? `<span class="demo-label">${session.preview ? 'Демо' : roleNames[role]}</span>` : ''}
+    ${role === 'customer' ? `<button class="button secondary location-button" data-action="location">${icon('pin',18)}<span>Место доставки</span></button>` : `<button type="button" class="icon-button" aria-label="Сменить тему" data-action="theme">${icon('moon', 20)}</button>`}</div>
+  </div>${session.preview && role === 'customer' ? `<nav class="demo-navigation" aria-label="Роли демонстрации"><span>Демо</span>${roleLinks()}</nav>` : ''}`;
 }
 function renderBottom() {
   if (role !== 'customer') return;
-  if (variant) {
-    bottom.innerHTML = variant.bottom(variantContext());
-    return;
-  }
   bottom.innerHTML = `${cart.length ? `<div class="cart-bar"><button type="button" class="button primary" data-action="cart">${icon('bag')} <span>Корзина <span class="cart-count">${totalCount()}</span></span><strong>${rub(subtotal())}</strong>${icon('arrow',18)}</button></div>` : ''}
     <nav class="bottom-nav" aria-label="Основная навигация">${navItems()}</nav>`;
 }
@@ -189,7 +207,7 @@ function stepper(id, quantity, option = '') {
 function activeShortcut() {
   const active = orders.find((order) => !terminal.has(order.status));
   const delivered = orders.find((order) => order.status === 'delivered');
-  if (active) return `<button class="shortcut" data-view="orders">${icon('receipt')}<span><strong>${e(labels[active.status])}</strong><small>${orderNumber(active)} · павильон ${e(active.customer.pavilion)}</small></span>${icon('chevron',18)}</button>`;
+  if (active) return `<button class="shortcut" data-view="orders">${icon('receipt')}<span><strong>${e(labels[active.status])}</strong><small>${orderNumber(active)} · ${e(locationText(active.customer))}</small></span>${icon('chevron',18)}</button>`;
   if (delivered) return `<button class="shortcut" data-action="repeat" data-id="${e(delivered.id)}">${icon('receipt')}<span><strong>Повторить последний заказ</strong><small>${orderNumber(delivered)} · ${rub(delivered.total)}</small></span>${icon('chevron',18)}</button>`;
   return '';
 }
@@ -200,8 +218,8 @@ function hero() {
   return `<div class="hero-grid">
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-content">
-        <h1 id="hero-title">Обед прямо<br>в ваш павильон</h1>
-        <p class="hero-copy">Выберите блюда, укажите павильон и оплатите заказ при получении.</p>
+        <h1 id="hero-title">Обед из PLOW<br>с доставкой</h1>
+        <p class="hero-copy">Доставляем в ТЦ «Континент» и по Московскому району. Оплата при получении.</p>
         <div class="hero-address"><a href="#menu" class="button hero-button" data-view="menu">Открыть меню ${icon('arrow',19)}</a></div>
       </div>
       ${image(subject, 'hero-art', true)}
@@ -215,21 +233,23 @@ function hero() {
 function renderCustomer() {
   main.className = 'page page-customer';
   if (view === 'orders') {
-    main.innerHTML = '<header class="page-heading"><h1>Мои заказы</h1><p>История и статусы демонстрационных заказов.</p></header><div id="orders-region"></div>';
+    main.innerHTML = '<header class="page-heading"><h1>Мои заказы</h1><p>История заказов и ход доставки.</p></header><div id="orders-region"></div>';
     renderOrders();
     return;
   }
   if (view === 'profile') {
-    const theme = data('theme', defaultTheme);
+    const theme = data('theme', 'system');
     const opening = catalog.settings.opening;
     main.innerHTML = `<header class="page-heading"><h1>Профиль</h1></header>
-      <div class="profile-layout"><section class="profile-section"><h2>Павильон</h2><p>${delivery.pavilion ? e(delivery.pavilion) + (delivery.floor ? ', этаж ' + e(delivery.floor) : '') + (delivery.sector ? ', ' + e(delivery.sector) : '') : 'Место доставки ещё не указано.'}</p><button class="button secondary" data-action="location">${icon('pin',18)} ${delivery.pavilion ? 'Изменить павильон' : 'Указать павильон'}</button></section>
+      <div class="profile-layout"><section class="profile-section"><h2>Место доставки</h2><p>${delivery.address ? e(locationText(delivery)) : 'Место доставки ещё не указано.'}</p><button class="button secondary" data-action="location">${icon('pin',18)} Место доставки</button></section>
+      ${session.telegramId ? `<section class="profile-section"><h2>${session.preview ? 'Учебный Telegram ID' : 'Ваш Telegram ID'}</h2><p><strong>${e(session.telegramId)}</strong></p><p class="meta">По этому номеру владелец кафе может предоставить сотруднику доступ.</p></section>` : ''}
       <section class="profile-section"><h2>Оформление</h2><div class="toolbar" aria-label="Цветовая тема">${[['system','Системная'],['light','Светлая'],['dark','Тёмная']].map(([value,label]) => `<button class="button secondary" data-action="set-theme" data-value="${value}" aria-pressed="${theme === value}">${label}</button>`).join('')}</div></section>
-      <section class="profile-section"><h2>Кафе PLOW</h2><p>Санкт-Петербург, ул. Ленсовета, 103<br>Метро «Звёздная»</p><p>${opening ? 'Часы в настройках демо · ' + e(opening) : 'Режим работы уточняется.'}</p></section>
-      <section class="profile-section"><h2>О демонстрации</h2><p>Заказы сохраняются в этом браузере. Для проверки используйте вымышленные данные.</p><p>Плов в публичной выгрузке Saby отсутствует.</p></section></div>`;
+      <section class="profile-section"><h2>Кафе PLOW</h2><p>Санкт-Петербург, ул. Ленсовета, 103</p>${catalog.settings.contact ? `<p>${e(catalog.settings.contact)}</p>` : ''}<p>${opening ? e(opening) : 'Режим работы уточняется.'}</p></section>
+      ${session.preview || session.role !== 'customer' ? `<section class="profile-section"><h2>${session.preview ? 'Демонстрация' : 'Кабинет кафе'}</h2>${session.preview ? '<p>Здесь можно проверить путь заказа. Используйте вымышленные данные.</p>' : ''}<nav class="toolbar role-links" aria-label="Выбор кабинета">${roleLinks()}</nav></section>` : ''}
+      ${session.botUrl ? `<section class="profile-section"><h2>Меню в Telegram</h2><a class="button secondary" href="${e(session.botUrl)}">Открыть меню</a>${session.qrUrl ? '<button type="button" class="button secondary" data-action="bot-qr">Показать QR</button>' : ''}</section>` : ''}</div>`;
     return;
   }
-  main.innerHTML = variant ? variant.menu(variantContext()) : `${view === 'home' ? '<div id="hero-region">' + hero() + '</div>' : '<header class="page-heading"><h1>Меню PLOW</h1><p>Доставка к рабочему месту. Оплата при получении.</p></header>'}
+  main.innerHTML = `${view === 'home' ? '<div id="hero-region">' + hero() + '</div>' : '<header class="page-heading"><h1>Меню PLOW</h1><p>Доставка из кафе. Оплата при получении.</p></header>'}
     <div id="order-shortcut">${activeShortcut()}</div>
     ${catalog.settings.deliveryEnabled === false ? '<p class="notice">Приём заказов на доставку временно приостановлен.</p>' : ''}
     <section class="catalog-section" id="catalog" aria-label="Блюда">
@@ -251,15 +271,11 @@ function renderProducts() {
   const region = document.querySelector('#products');
   if (!region) return;
   const query = norm(search);
-  let rows = catalog.items.filter((item) => item.active !== false && (category === 'all' || String(item.categoryId) === category)
+  let rows = catalog.items.filter((item) => item.active !== false && !item.archived && (category === 'all' || String(item.categoryId) === category)
     && (!query || norm(item.name + ' ' + (item.description || '')).includes(query)));
-  if (variant) {
-    region.innerHTML = variant.products(variantContext(), rows);
-    return;
-  }
   const featured = view === 'home' && !query && category === 'all';
   if (featured) {
-    const selection = ['736', '693', '707', '785', '770', '783'].map(byId).filter((item) => item && item.active !== false);
+    const selection = ['736', '693', '707', '785', '770', '783'].map(byId).filter((item) => item && item.active !== false && !item.archived);
     rows = (selection.length ? selection : rows).slice(0, 6);
   }
   region.innerHTML = rows.length ? `${featured ? '<h3 class="section-subheading">Рекомендуем</h3>' : `<p class="result-count meta" aria-live="polite">Позиций в меню: ${rows.length}</p>`}<div class="product-grid">${rows.map(productCard).join('')}</div>${featured ? '<div class="catalog-more"><a class="button secondary" href="#menu" data-view="menu">Смотреть всё меню ' + icon('arrow',18) + '</a></div>' : ''}`
@@ -278,7 +294,7 @@ function dish(id) {
   dialog(e(item.name),
     `${image(item, 'dish-photo', true)}
     <div class="dish-info"><strong class="price">${rub(item.price)}</strong><span class="meta">${item.weight ? e(item.weight) : 'Вес не опубликован'}</span>${item.availabilityNote ? `<span class="meta">${e(item.availabilityNote)}</span>` : ''}</div>
-    <p>${item.description ? e(item.description) : '<span class="muted">Описание в меню Saby не опубликовано.</span>'}</p>
+    <p>${item.description ? e(item.description) : '<span class="muted">Описание пока не добавлено.</span>'}</p>
     ${canOrder(item) ? `<form id="dish-form" data-form="dish" data-id="${e(id)}">
       ${options.length ? '<label class="field"><span>Вариант</span><select name="option">' + options.map((row) => `<option value="${e(row.name)}">${e(row.name)}${row.priceDelta ? ' · ' + rub(row.priceDelta) : ''}</option>`).join('') + '</select></label>' : ''}
       <div class="dish-quantity"><span id="quantity-label">Количество</span><div class="stepper" aria-labelledby="quantity-label">
@@ -317,9 +333,10 @@ function changeCart(id, delta, option = '') {
   if (sheetState === 'cart') showCart();
   return true;
 }
-function totals() {
-  const fee = Number(catalog.settings.deliveryFee || 0);
-  return `<dl class="totals"><div><dt>Блюда</dt><dd>${rub(subtotal())}</dd></div><div><dt>Доставка</dt><dd>${fee ? rub(fee) : '0 ₽'}</dd></div><div class="totals-final"><dt>Итого</dt><dd>${rub(totalPrice())}</dd></div></dl>`;
+function totals(zone) {
+  const fee = zone ? feeFor(zone) : null;
+  const sum = fee === null ? null : (Math.round(subtotal() * 100) + Math.round(fee * 100)) / 100;
+  return `<dl class="totals"><div><dt>Блюда</dt><dd>${rub(subtotal())}</dd></div><div><dt>Доставка</dt><dd>${fee === null ? (zone ? 'Тариф не установлен' : 'Выберите направление') : rub(fee)}</dd></div><div class="totals-final"><dt>Итого</dt><dd>${sum === null ? '—' : rub(sum)}</dd></div></dl>`;
 }
 function showCart() {
   if (!cart.length) {
@@ -336,37 +353,49 @@ function showCart() {
     </article>`).join('')}</div>
     ${blocked ? '<p class="notice">Уберите недоступные блюда, чтобы оформить заказ.</p>' : ''}
     ${catalog.settings.deliveryEnabled === false ? '<p class="notice">Доставка временно приостановлена.</p>' : ''}
-    ${totals()}`, `<button class="button primary wide" type="button" data-action="checkout" ${blocked || catalog.settings.deliveryEnabled === false ? 'disabled' : ''}>Оформить заказ ${icon('arrow',18)}</button>`, 'cart');
+    ${totals(delivery.zone)}`, `<button class="button primary wide" type="button" data-action="checkout" ${blocked || catalog.settings.deliveryEnabled === false ? 'disabled' : ''}>Оформить заказ ${icon('arrow',18)}</button>`, 'cart');
 }
-function formField(key, label, placeholder, value, required = false, extra = '') {
-  return `<label class="field"><span>${label}${required ? ' <span aria-hidden="true">*</span>' : ''}</span><input name="${key}" ${key === 'phone' ? 'type="tel" inputmode="tel"' : 'type="text"'} placeholder="${placeholder}" value="${e(value)}" maxlength="${key === 'pavilion' ? 40 : 80}" ${required ? 'required' : ''} ${extra}></label>`;
-}
-function deliveryForm(checkout = false) {
-  if (checkout) checkoutQuote = Math.round(totalPrice() * 100);
-  const model = checkout ? checkoutDraft || delivery : delivery;
-  dialog(checkout ? 'Оформление заказа' : 'Куда доставить?', `
-    ${checkout ? '<p class="notice payment-note">' + icon('check',18) + ' <strong>Оплата при получении</strong></p><p class="meta">Демонстрационный заказ. Используйте вымышленные данные.</p>' : '<p class="muted">Укажите место, куда сотрудник кафе принесёт заказ.</p>'}
-    <form id="delivery-form" data-form="${checkout ? 'checkout' : 'location'}" autocomplete="off">
-      <div class="field-grid">${fields.map(([key,label,placeholder]) => formField(key,label,placeholder,model[key],key === 'pavilion')).join('')}</div>
-      ${checkout ? `<label class="field"><span>Комментарий к заказу</span><textarea name="comment" rows="2" maxlength="500" placeholder="Например, передать у входа">${e(model.comment)}</textarea></label>
-       <label class="check-field"><input type="checkbox" name="remember" ${model.remember === false ? '' : 'checked'}> Запомнить место доставки на этом устройстве</label><div id="checkout-totals">${checkoutTotals()}</div>` : ''}
-      <p class="form-error" data-error role="alert" hidden></p>
-    </form>`,
-    `${checkout ? '<button class="button secondary" type="button" data-action="cart">Назад</button>' : ''}<button class="button primary wide" form="delivery-form" type="submit">${checkout ? 'Отправить демо-заказ' : 'Сохранить павильон'} ${icon('arrow',18)}</button>`, checkout ? 'checkout' : 'location');
-}
-function checkoutTotals() {
-  return `${catalog.settings.deliveryNote ? `<p class="notice">${e(catalog.settings.deliveryNote)}</p>` : ''}${totals()}`;
+function deliveryForm(checkout = false, values, warning = '') {
+  const model = values || (checkout && checkoutDraft) || delivery;
+  const zone = Object.hasOwn(zones, model.zone) ? model.zone : defaultZone();
+  const address = model.zone === zone ? model.address || '' : '';
+  const label = zone === 'continent' ? 'Где вас найти?' : 'Адрес доставки';
+  const hint = zone === 'continent' ? 'Название магазина или ориентир' : 'Улица, дом, квартира или офис';
+  const issue = zoneIssue(zone) || (checkout && subtotal() < Number(catalog.settings.minimum) ? 'Минимальная стоимость блюд — ' + rub(catalog.settings.minimum) + '.' : '');
+  if (checkout) checkoutQuote = currentQuote(zone);
+  const option = (value, selected) => `<option value="${e(value)}" ${value === selected ? 'selected' : ''}>${e(value || 'Без комментария')}</option>`;
+  const review = warning && checkoutQuote ? `<ul class="quote-review">${checkoutQuote.lines.map((line) => `<li>${e(byId(line.id)?.name || 'Блюдо')} × ${line.quantity} · ${rub(line.expectedPriceCents / 100)} за порцию</li>`).join('')}</ul>` : '';
+  const addressField = staticDemo
+    ? `<select name="address" required><option value="">Выберите учебный пример</option>${demoAddresses[zone].map((v) => option(v, address)).join('')}</select>`
+    : `<input type="text" name="address" maxlength="240" required value="${e(address)}" placeholder="${hint}" autocomplete="off">`;
+  const commentField = staticDemo
+    ? `<select name="comment">${exampleComments.map((v) => option(v, model.comment || '')).join('')}</select>`
+    : `<textarea name="comment" rows="2" maxlength="500" placeholder="Например, передать у входа">${e(model.comment)}</textarea>`;
+  const zoneOption = (key) => {
+    const price = feeFor(key);
+    const subtitle = zoneIssue(key) || (key === 'continent' ? 'Бесплатно' : rub(price));
+    return `<label class="zone-option"><input type="radio" name="zone" value="${key}" ${key === zone ? 'checked' : ''}><span><strong>${zones[key]}</strong><small>${e(subtitle)}</small></span></label>`;
+  };
+  dialog(checkout ? 'Оформление заказа' : 'Место доставки', `
+    ${session.preview ? `<p class="meta">${staticDemo ? 'Демонстрация. Выберите вымышленные данные из списка.' : 'Локальная проверка. Используйте вымышленные данные.'}</p>` : ''}
+    <form class="delivery-form" id="delivery-form" data-form="${checkout ? 'checkout' : 'location'}" autocomplete="off">
+      <fieldset class="delivery-zones"><legend>Куда доставить</legend>${Object.keys(zones).map(zoneOption).join('')}</fieldset>
+      <label class="field"><span>${label}</span>${addressField}</label>
+      ${checkout ? `<label class="field"><span>Комментарий к заказу <small class="meta">· по желанию</small></span>${commentField}</label>` : ''}
+      <label class="check-field"><input type="checkbox" name="remember" ${model.remember === true ? 'checked' : ''}> Запомнить место доставки на этом устройстве</label>
+      ${checkout ? `<p class="payment-note">${icon('check',18)} Оплата при получении</p>
+        ${catalog.settings.deliveryNote ? `<p class="notice">${e(catalog.settings.deliveryNote)}</p>` : ''}<div id="checkout-totals">${review}${totals(zone)}</div>` : ''}
+      ${issue ? `<p class="notice">${e(issue)}</p>` : ''}
+      <p class="form-error" data-error role="alert" ${warning ? '' : 'hidden'}>${e(warning)}</p>
+    </form>`, `${checkout ? '<button class="button secondary" type="button" data-action="cart">Назад</button>' : ''}<button class="button primary wide" form="delivery-form" type="submit" ${checkout && issue ? 'disabled' : ''}>${checkout ? (session.preview ? 'Подтвердить демо-заказ' : 'Подтвердить заказ') : 'Готово'} ${icon('arrow',18)}</button>`, checkout ? 'checkout' : 'location');
 }
 function deliveryValues(form) {
-  const values = Object.fromEntries(new FormData(form));
-  for (const [key, value] of Object.entries(values)) values[key] = value.trim();
-  values.remember = Boolean(form.elements.remember?.checked);
-  return values;
+  const source = new FormData(form);
+  return {zone: source.get('zone'), address: String(source.get('address') || '').trim(), comment: String(source.get('comment') || '').trim(), remember: form.elements.remember.checked};
 }
-function rememberPlace(values) {
-  const { pavilion, floor, sector } = values;
-  delivery = { pavilion, floor, sector };
-  save('delivery', delivery);
+function rememberPlace({zone, address, remember}) {
+  delivery = {zone, address, remember};
+  save('delivery', remember ? delivery : null);
   renderHeader();
 }
 function historyTimeline(order) {
@@ -380,7 +409,8 @@ function historyTimeline(order) {
     }).join('')}</ol>`;
 }
 function orderItems(order) {
-  return `<ul class="order-lines">${order.lines.map((line) => `<li><span>${line.quantity} × ${e(line.name)}${line.option ? ` <small class="meta">· ${e(line.option)}</small>` : ''}</span><strong>${rub(Number(line.price) * line.quantity)}</strong></li>`).join('')}${order.deliveryFee ? `<li><span>Доставка</span><strong>${rub(order.deliveryFee)}</strong></li>` : ''}</ul>`;
+  const dishes = order.lines.reduce((sum, line) => sum + Math.round(line.price * 100) * line.quantity, 0) / 100;
+  return `<ul class="order-lines">${order.lines.map((line) => `<li><span>${line.quantity} × ${e(line.name)}${line.option ? ` <small class="meta">· ${e(line.option)}</small>` : ''}</span><strong>${rub(Number(line.price) * line.quantity)}</strong></li>`).join('')}</ul><dl class="totals"><div><dt>Блюда</dt><dd>${rub(dishes)}</dd></div><div><dt>Доставка</dt><dd>${rub(order.deliveryFee)}</dd></div></dl>`;
 }
 function renderOrders() {
   const region = document.querySelector('#orders-region');
@@ -391,7 +421,7 @@ function renderOrders() {
     return;
   }
   region.innerHTML = `<div class="orders-list">${orders.map((order, index) => `<details class="order-card" data-order="${e(order.id)}" ${open.has(String(order.id)) || (!terminal.has(order.status) && index === 0) ? 'open' : ''}><summary>
-    <span><strong>${orderNumber(order)}</strong><small class="meta">${formatDate(order.createdAt)} · павильон ${e(order.customer.pavilion)}</small></span>${status(order)}<strong class="order-total">${rub(order.total)}</strong></summary>
+    <span><strong>${orderNumber(order)}</strong><small class="meta">${formatDate(order.createdAt)} · ${e(locationText(order.customer))}</small></span>${status(order)}<strong class="order-total">${rub(order.total)}</strong></summary>
     <div class="order-card-body">${historyTimeline(order)}<div class="order-summary"><h3>Состав заказа</h3>${orderItems(order)}<div class="totals-final"><span>Итого</span><strong>${rub(order.total)}</strong></div><p class="meta">Оплата при получении</p>
     ${terminal.has(order.status) ? `<button class="button secondary" type="button" data-action="repeat" data-id="${e(order.id)}">Повторить заказ</button>` : ''}</div></div></details>`).join('')}</div>`;
 }
@@ -421,8 +451,9 @@ function repeatOrder(id) {
 
 function renderStaff() {
   main.className = 'page page-staff';
-  main.innerHTML = `<header class="page-heading work-heading"><div><h1>Заказы кафе</h1><p>Доставка в торговые павильоны</p></div><div class="toolbar">
-    <button class="button secondary" type="button" data-action="staff-sound" aria-pressed="${Boolean(audio)}">${icon('bell',18)} ${audio ? 'Звук включён' : 'Включить звук'}</button></div></header>
+  main.innerHTML = `<header class="page-heading work-heading"><div><h1>Заказы кафе</h1><p>Заказы на доставку</p></div><div class="toolbar">
+    <button class="button secondary" type="button" data-action="staff-sound" aria-pressed="${Boolean(audio)}">${icon('bell',18)} ${audio ? 'Звук включён' : 'Включить звук'}</button>
+    <button class="button secondary" type="button" data-action="staff-stock">${icon('plate',18)} Стоп-лист</button></div></header>
     <div class="staff-layout" id="staff-region"></div>`;
   renderQueue();
 }
@@ -434,18 +465,18 @@ function renderQueue() {
   const order = queued.find((row) => String(row.id) === selectedOrder) || queued[0];
   const newCount = orders.filter((row) => row.status === 'sent').length;
   region.innerHTML = `<section class="queue" aria-label="Очередь заказов">
-    <div class="queue-heading"><h2>Очередь</h2><span class="meta">${newCount ? `Новые: ${newCount}` : 'Демо'}</span></div>
+    <div class="queue-heading"><h2>Очередь</h2><span class="meta">${newCount ? `Новые: ${newCount}` : 'Онлайн'}</span></div>
     <div class="categories" aria-label="Фильтр заказов">${[['active','В работе'],['new','Новые'],['done','Завершённые']].map(([id,label]) => `<button class="pill" data-action="staff-filter" data-id="${id}" aria-pressed="${staffFilter === id}">${label}</button>`).join('')}</div>
     <div class="queue-list">${queued.length ? queued.map((row) => `<button class="queue-row" type="button" data-action="select-order" data-id="${e(row.id)}" aria-pressed="${row === order}">
-      <span class="queue-row-top"><strong>Павильон ${e(row.customer.pavilion)}</strong><time datetime="${e(row.createdAt)}">${formatDate(row.createdAt, clock)}</time></span>
-      <span class="queue-row-info"><small class="meta">${orderNumber(row)} · ${e(row.customer.name)}</small><strong>${rub(row.total)}</strong></span>${status(row)}</button>`).join('') : `<div class="empty compact">${icon('receipt',26)}<h3>${staffFilter === 'done' ? 'Пока нет завершённых заказов' : 'Здесь появятся заказы'}</h3><p>${staffFilter === 'done' ? 'Они сохранятся в истории.' : 'Оформите заказ в интерфейсе покупателя.'}</p></div>`}</div>
-    ${!queued.length && staffFilter !== 'done' ? '<a href="' + appLink('customer') + '" class="button secondary queue-customer-link">Открыть меню покупателя ' + icon('arrow',18) + '</a>' : ''}</section>
+      <span class="queue-row-top"><strong>${e(locationText(row.customer))}</strong><time datetime="${e(row.createdAt)}">${formatDate(row.createdAt, clock)}</time></span>
+      <span class="queue-row-info"><small class="meta">${orderNumber(row)}</small><strong>${rub(row.total)}</strong></span>${status(row)}</button>`).join('') : `<div class="empty compact">${icon('receipt',26)}<h3>${staffFilter === 'done' ? 'Пока нет завершённых заказов' : 'Здесь появятся заказы'}</h3><p>${staffFilter === 'done' ? 'Они сохранятся в истории.' : 'При поступлении заказа здесь появятся его состав и место доставки.'}</p></div>`}</div>
+    ${!queued.length && staffFilter !== 'done' ? '<a href="' + roleUrl('customer') + '" class="button secondary queue-customer-link">Открыть меню покупателя ' + icon('arrow',18) + '</a>' : ''}</section>
     <section class="order-detail" aria-label="Детали заказа">${order ? staffOrder(order) : `<div class="empty">${icon('bag',36)}<h2>Ожидание заказа</h2><p>Здесь появятся адрес, состав и следующий шаг.</p></div>`}</section>`;
 }
 function staffOrder(order) {
   const customer = order.customer;
   const next = nextAction[order.status];
-  return `<header class="detail-heading"><div><p class="meta">${orderNumber(order)} · ${formatDate(order.createdAt)}</p><h2>Павильон ${e(customer.pavilion)}</h2><p>${e([customer.name, customer.floor && 'этаж ' + customer.floor, customer.sector].filter(Boolean).join(' · '))}</p></div>${status(order)}</header>
+  return `<header class="detail-heading"><div><p class="meta">${orderNumber(order)} · ${formatDate(order.createdAt)}</p><h2>${e(zones[customer.zone] || 'Место доставки')}</h2><p>${e(customer.address || locationText(customer))}</p></div>${status(order)}</header>
     ${customer.phone ? `<p><strong>Телефон</strong> ${e(customer.phone)}</p>` : ''}
     ${customer.comment ? `<p class="notice"><strong>Комментарий</strong><br>${e(customer.comment)}</p>` : ''}
     <h3>Состав заказа</h3>${orderItems(order)}
@@ -458,7 +489,7 @@ function staffOrder(order) {
 function endOrder(id, finalStatus) {
   const reject = finalStatus === 'rejected';
   dialog(reject ? 'Отклонить заказ?' : 'Отменить заказ?',
-    `<form id="end-form" data-form="end-order" data-id="${e(id)}" data-status="${finalStatus}"><label class="field"><span>Причина для покупателя</span><textarea rows="3" maxlength="500" required name="reason"></textarea></label><p class="form-error" data-error role="alert" hidden></p></form>`,
+    `<form id="end-form" data-form="end-order" data-id="${e(id)}" data-status="${finalStatus}"><label class="field"><span>Причина для покупателя</span>${staticDemo ? '<select required name="reason"><option value="">Выберите учебную причину</option><option>Блюдо закончилось</option><option>Отмена по просьбе покупателя</option></select>' : '<textarea rows="3" maxlength="500" required name="reason"></textarea>'}</label><p class="form-error" data-error role="alert" hidden></p></form>`,
     `<button class="button secondary" type="button" data-action="close">Назад</button><button class="button primary danger" form="end-form" type="submit">${reject ? 'Отклонить' : 'Отменить заказ'}</button>`, 'reject');
 }
 async function statusChange(id, next, reason) {
@@ -495,94 +526,16 @@ async function toggleSound() {
   }
   renderStaff();
 }
-function renderOwner() {
-  main.className = 'page page-owner';
-  main.innerHTML = `<header class="page-heading work-heading"><div><h1>Управление PLOW</h1><p>Меню, заказы и доставка</p></div></header>
-    <div class="stats-grid" id="owner-stats"></div>
-    <div class="owner-layout"><nav class="owner-nav" id="owner-nav" aria-label="Управление кафе"></nav><section class="owner-content" id="owner-content"></section></div>`;
-  renderOwnerStats();
-  renderOwnerView();
+function staffStock() {
+  dialog('Стоп-лист', `<label class="search-field">${icon('search',20)}<input type="search" id="stock-search" placeholder="Найти блюдо" aria-label="Найти блюдо"></label><div id="stock-results"></div>`, '', 'stock');
+  renderStock();
 }
-function renderOwnerStats() {
-  const region = document.querySelector('#owner-stats');
+function renderStock() {
+  const region = sheet.querySelector('#stock-results');
   if (!region) return;
-  region.innerHTML = `<div><span>Заказы за сегодня</span><strong>${stats.todayCount || 0}</strong></div><div><span>Выполнено на сумму</span><strong>${rub(stats.todayCompletedTotal)}</strong></div>`;
-}
-function categoryOptions(value) {
-  return catalog.categories.map((row) => `<option value="${e(row.id)}" ${String(row.id) === String(value) ? 'selected' : ''}>${e(row.name)}</option>`).join('');
-}
-function renderOwnerView() {
-  const ownerNav = document.querySelector('#owner-nav');
-  const content = document.querySelector('#owner-content');
-  if (!content) return;
-  ownerNav.innerHTML = [['items','Блюда','menu'],['categories','Категории','plate'],['orders','История заказов','receipt'],['settings','Настройки','pin']].map(([id,label,name]) =>
-    `<button class="pill" type="button" data-action="owner-view" data-id="${id}" aria-pressed="${ownerView === id}">${icon(name,18)} ${label}</button>`).join('');
-  if (ownerView === 'items') {
-    content.innerHTML = `<div class="section-heading"><h2>Меню кафе</h2><button class="button primary" type="button" data-action="edit-item">${icon('plus',18)} Добавить блюдо</button></div>
-      <div class="toolbar inventory-filters"><label class="search-field">${icon('search',20)}<input id="owner-search" type="search" aria-label="Найти блюдо" placeholder="Найти блюдо" value="${e(ownerSearch)}"></label>
-      <label class="field"><span class="visually-hidden">Категория</span><select id="owner-category"><option value="all">Все категории</option>${categoryOptions(ownerCategory)}</select></label></div>
-      <div class="inventory" id="inventory"></div>`;
-    renderInventory();
-  } else if (ownerView === 'categories') {
-    content.innerHTML = `<div class="section-heading"><h2>Категории</h2><button class="button primary" type="button" data-action="edit-category">${icon('plus',18)} Добавить категорию</button></div>
-      <div class="inventory">${catalog.categories.map((row) => `<div class="inventory-row category-row"><strong>${e(row.name)}</strong><span class="meta">Позиций: ${catalog.items.filter((item) => item.categoryId === row.id).length}</span><button class="button secondary" type="button" data-action="edit-category" data-id="${e(row.id)}">Переименовать</button></div>`).join('')}</div>`;
-  } else if (ownerView === 'orders') {
-    content.innerHTML = '<div class="section-heading"><h2>История заказов</h2></div><div id="owner-orders"></div>';
-    renderOwnerOrders();
-  } else {
-    content.innerHTML = `<div class="section-heading"><h2>Настройки доставки</h2></div>
-    <form class="settings-form" id="settings-form" data-form="settings">
-      <label class="check-field"><input type="checkbox" name="deliveryEnabled" ${catalog.settings.deliveryEnabled ? 'checked' : ''}> Принимать заказы на доставку</label>
-      <div class="field-grid">
-      <label class="field"><span>Стоимость доставки, ₽</span><input type="number" step="0.01" min="0" max="1000000" required name="deliveryFee" value="${e(catalog.settings.deliveryFee)}"></label>
-      <label class="field"><span>Часы работы</span><input type="text" name="opening" maxlength="140" value="${e(catalog.settings.opening)}" placeholder="Режим работы уточняется"></label></div>
-      <label class="field"><span>Примечание при оформлении</span><textarea name="deliveryNote" rows="3" maxlength="300">${e(catalog.settings.deliveryNote)}</textarea></label>
-      <p class="form-error" data-error role="alert" hidden></p><button class="button primary" type="submit">Сохранить настройки</button>
-    </form>
-    <section class="reset-section"><h3>Подготовка к показу</h3><p>Сброс очищает заказы, корзину и адрес павильона во всех дизайнах этого браузера. Цены, наличие и доставка вернутся к исходным значениям.</p><button class="button secondary danger" type="button" data-action="reset-orders">${icon('trash',19)} Сбросить демо-данные</button></section>`;
-  }
-}
-function renderInventory() {
-  const region = document.querySelector('#inventory');
-  if (!region) return;
-  const rows = catalog.items.filter((row) => (ownerCategory === 'all' || String(row.categoryId) === ownerCategory) && norm(row.name).includes(norm(ownerSearch)));
-  region.innerHTML = rows.length ? rows.map((row) => `<div class="inventory-row" data-inventory="${e(row.id)}">
-    ${image(row, 'inventory-image')}<div><strong>${e(row.name)}</strong><div class="meta">${e(catalog.categories.find((entry) => entry.id === row.categoryId)?.name)}${row.active === false ? ' · Скрыто' : ''}</div></div>
-    <strong>${rub(row.price)}</strong>
-    <button class="button secondary" type="button" data-action="toggle-stop" data-id="${e(row.id)}" aria-pressed="${Boolean(row.stopped)}" aria-label="${row.stopped ? 'Вернуть в наличие' : 'Стоп-лист'}: ${e(row.name)}">${row.stopped ? 'В стоп-листе' : 'В наличии'}</button>
-    <button class="button secondary" type="button" data-action="edit-item" data-id="${e(row.id)}">Изменить</button></div>`).join('') : '<div class="empty compact"><h3>Блюда не найдены</h3><p>Измените поисковый запрос или категорию.</p></div>';
-}
-function renderOwnerOrders() {
-  const region = document.querySelector('#owner-orders');
-  if (!region) return;
-  region.innerHTML = orders.length ? `<div class="orders-list">${orders.map((order) => `<details class="order-card"><summary><span><strong>${orderNumber(order)}</strong><small class="meta">${formatDate(order.createdAt)} · павильон ${e(order.customer.pavilion)}</small></span>${status(order)}<strong class="order-total">${rub(order.total)}</strong></summary><div class="order-card-body">${historyTimeline(order)}<div><h3>Состав заказа</h3>${orderItems(order)}</div></div></details>`).join('')}</div>` :
-    '<div class="empty compact"><h3>История пуста</h3><p>Демонстрационные заказы появятся здесь после оформления.</p></div>';
-}
-function editItem(id) {
-  const item = byId(id) || { name: '', categoryId: catalog.categories[0]?.id, price: '', active: true };
-  dialog(id ? 'Редактировать блюдо' : 'Добавить блюдо',
-    `<form id="edit-item-form" data-form="item" data-id="${e(id)}">
-    <label class="field"><span>Название</span><input name="name" required maxlength="160" value="${e(item.name)}"></label>
-    <div class="field-grid"><label class="field"><span>Категория</span><select name="categoryId" required>${categoryOptions(item.categoryId)}</select></label>
-    <label class="field"><span>Цена, ₽</span><input type="number" step="0.01" min="0" max="1000000" required name="price" value="${e(item.price)}"></label></div>
-    <label class="field"><span>Вес порции</span><input name="weight" maxlength="80" value="${e(item.weight)}" placeholder="Например, 250 г"></label>
-    <label class="field"><span>Описание</span><textarea name="description" rows="3" maxlength="1000">${e(item.description)}</textarea></label>
-    <label class="check-field"><input type="checkbox" name="active" ${item.active ? 'checked' : ''}> Показывать в меню</label>
-    <label class="check-field"><input type="checkbox" name="stopped" ${item.stopped ? 'checked' : ''}> Временно в стоп-листе</label>
-    <p class="form-error" data-error role="alert" hidden></p></form>`,
-    '<button class="button primary wide" type="submit" form="edit-item-form">Сохранить блюдо</button>', 'item');
-}
-function editCategory(id) {
-  const row = catalog.categories.find((item) => String(item.id) === id);
-  dialog(id ? 'Переименовать категорию' : 'Добавить категорию',
-    `<form id="edit-category-form" data-form="category" data-id="${e(id)}"><label class="field"><span>Название категории</span><input name="name" required maxlength="80" value="${e(row?.name)}"></label><p class="form-error" data-error role="alert" hidden></p></form>`,
-    '<button class="button primary wide" type="submit" form="edit-category-form">Сохранить категорию</button>', 'category');
-}
-function resetOrders() {
-  dialog('Сбросить демо-данные?', `<form id="reset-form" data-form="reset"><p>Заказы, корзина и сохранённый павильон будут очищены в этом браузере. Восстановится исходное меню и настройки доставки.</p>
-  <label class="check-field"><input type="checkbox" name="confirm" required> Подтверждаю сброс демо-данных</label>
-  <p class="form-error" data-error role="alert" hidden></p></form>`,
-  '<button class="button secondary" type="button" data-action="close">Назад</button><button class="button primary danger" type="submit" form="reset-form">Сбросить данные</button>', 'reset');
+  const query = norm(sheet.querySelector('#stock-search').value);
+  const rows = catalog.items.filter((item) => item.active !== false && !item.archived && (!query || norm(item.name).includes(query)));
+  region.innerHTML = rows.length ? rows.map((item) => `<div class="stock-row"><strong>${e(item.name)}</strong><button class="button secondary" type="button" data-action="staff-stop" data-id="${e(item.id)}" aria-pressed="${!!item.stopped}">${item.stopped ? 'В стоп-листе' : 'В наличии'}</button></div>`).join('') : '<p class="muted">Блюда не найдены.</p>';
 }
 
 function applyView(next, moveFocus = true) {
@@ -604,7 +557,7 @@ function go(next) {
   if (location.hash !== '#' + next) history.pushState(null, '', '#' + next);
   applyView(next);
 }
-window.addEventListener('hashchange', () => applyView(location.hash.slice(1) || homeView));
+window.addEventListener('hashchange', () => applyView(location.hash.slice(1) || 'home'));
 
 async function refreshMenu(force = false) {
   if (menuBusy && !force) return;
@@ -628,10 +581,8 @@ async function refreshMenu(force = false) {
       } else if (view === 'profile' && !sheet.open) renderCustomer();
       renderBottom();
       if (sheetState === 'cart') showCart();
-    } else if (role === 'owner' && (ownerView === 'items' || ownerView === 'categories')) {
-      if (document.querySelector('#owner-search')?.matches(':focus')) renderInventory();
-      else renderOwnerView();
-    }
+    } else if (role === 'staff' && sheetState === 'stock') renderStock();
+    return catalog;
   } finally { menuBusy = false; }
 }
 async function refreshOrders(force = false) {
@@ -643,7 +594,6 @@ async function refreshOrders(force = false) {
     if (key === lastOrders && !force) return;
     lastOrders = key;
     orders = next.orders;
-    stats = next.stats || {};
     if (role === 'staff') {
       const current = new Set(orders.filter((row) => row.status === 'sent').map((row) => row.id));
       if (knownSent && [...current].some((id) => !knownSent.has(id))) {
@@ -652,9 +602,6 @@ async function refreshOrders(force = false) {
       }
       knownSent = current;
       renderQueue();
-    } else if (role === 'owner') {
-      renderOwnerStats();
-      renderOwnerOrders();
     } else {
       renderOrders();
       const shortcut = document.querySelector('#order-shortcut');
@@ -662,10 +609,17 @@ async function refreshOrders(force = false) {
     }
   } finally { orderBusy = false; }
 }
-async function refresh() {
+async function refresh(showError = false) {
   try {
     await Promise.all([refreshMenu(), refreshOrders()]);
-  } catch (error) { announce(error.message); }
+    if (unavailable) {
+      unavailable = false;
+      announce('Связь с кафе восстановлена.');
+    }
+  } catch {
+    if (!unavailable || showError) announce('Нет связи с кафе. Повторяем подключение.');
+    unavailable = true;
+  }
 }
 function restoreButton(spec, scope = document) {
   const match = [...scope.querySelectorAll('button[data-action]')].find((item) =>
@@ -710,8 +664,8 @@ document.addEventListener('click', async (event) => {
     else if (action === 'close') sheet.close();
     else if (action === 'repeat') repeatOrder(id);
     else if (action === 'theme' || action === 'set-theme') {
-      const next = value || (getComputedStyle(document.documentElement).colorScheme.includes('dark') &&
-        (document.documentElement.dataset.theme === 'dark' || matchMedia('(prefers-color-scheme: dark)').matches) ? 'light' : 'dark');
+      const currentTheme = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      const next = value || (currentTheme === 'dark' ? 'light' : 'dark');
       save('theme', next);
       applyTheme();
       if (role === 'customer') {
@@ -733,20 +687,16 @@ document.addEventListener('click', async (event) => {
       (next || main.querySelector('[data-action="select-order"][aria-pressed="true"]'))?.focus({ preventScroll: true });
     } else if (action === 'end-order') endOrder(id, targetStatus);
     else if (action === 'staff-sound') await toggleSound();
-    else if (action === 'owner-view') {
-      ownerView = id;
-      renderOwnerView();
-      restoreButton({ action, id });
-    } else if (action === 'edit-item') editItem(id);
-    else if (action === 'edit-category') editCategory(id);
-    else if (action === 'reset-orders') resetOrders();
-    else if (action === 'toggle-stop') {
+    else if (action === 'bot-qr' && session.qrUrl) {
+      dialog('Открыть меню в Telegram', `<img class="demo-qr" width="220" height="220" src="${e(session.qrUrl)}" alt="QR-код меню кафе PLOW"><p>Наведите камеру телефона на код.</p>`);
+    } else if (action === 'staff-stock') staffStock();
+    else if (action === 'staff-stop') {
       button.disabled = true;
       const item = byId(id);
-      const { item: saved } = await api('/api/admin/items/' + encodeURIComponent(id), 'PATCH', { stopped: !item.stopped });
+      await api('/api/staff/items/' + encodeURIComponent(id), 'PATCH', {stopped: !item.stopped});
       await refreshMenu(true);
-      announce(saved.stopped ? 'Блюдо добавлено в стоп-лист.' : 'Блюдо снова в наличии.');
-      restoreButton({ action, id });
+      renderStock();
+      restoreButton({action,id}, sheet);
     }
   } catch (error) {
     button.disabled = false;
@@ -758,19 +708,20 @@ document.addEventListener('input', (event) => {
   if (input.id === 'search') {
     search = input.value;
     renderProducts();
-  } else if (input.id === 'owner-search') {
-    ownerSearch = input.value;
-    renderInventory();
+  } else if (input.id === 'stock-search') {
+    renderStock();
   } else if (input.form?.dataset.form === 'checkout') {
     checkoutDraft = deliveryValues(input.form);
   }
 });
 document.addEventListener('change', (event) => {
-  if (design === 'crystal' && event.target.name === 'crystal-view') {
-    save('crystal-layout', event.target.value);
-  } else if (event.target.id === 'owner-category') {
-    ownerCategory = event.target.value;
-    renderInventory();
+  const field = event.target;
+  const mode = field.form?.dataset.form;
+  if (['checkout','location'].includes(mode) && field.name === 'zone') {
+    const values = {...deliveryValues(field.form), address: ''};
+    if (mode === 'checkout') checkoutDraft = values;
+    deliveryForm(mode === 'checkout', values);
+    sheet.querySelector('input[name="zone"]:checked')?.focus();
   } else if (event.target.form?.dataset.form === 'dish' && event.target.name === 'option') dishQuantity(0);
 });
 sheet.addEventListener('close', () => { if (!sheet.open) sheetState = ''; });
@@ -782,7 +733,7 @@ sheet.addEventListener('click', (event) => {
 document.addEventListener('submit', async (event) => {
   const form = event.target;
   const task = form.dataset.form;
-  if (!task) return;
+  if (!['dish', 'location', 'checkout', 'end-order'].includes(task)) return;
   event.preventDefault();
   const submitter = event.submitter;
   if (submitter?.disabled) return;
@@ -796,74 +747,48 @@ document.addEventListener('submit', async (event) => {
       }
     } else if (task === 'location') {
       const place = deliveryValues(form);
-      if (!place.pavilion) throw new Error('Укажите номер павильона.');
+      if (!place.address) throw new Error('Укажите место доставки.');
       rememberPlace(place);
+      checkoutDraft = null;
       if (view === 'profile') renderCustomer();
       sheet.close();
-      announce('Павильон сохранён.');
+      announce('Место доставки выбрано.');
     } else if (task === 'checkout') {
       const { remember, ...customer } = deliveryValues(form);
-      if (!customer.pavilion) throw new Error('Укажите номер павильона.');
-      customer.name = 'Демо-гость';
+      if (!customer.address) throw new Error('Укажите место доставки.');
       pendingRequest ??= makeId();
       save('pending-request', pendingRequest);
-      const { order } = await api('/api/orders', 'POST', {
-        customer, lines: cart, requestId: pendingRequest, expectedTotalCents: checkoutQuote,
-      });
+      const { order } = await api('/api/orders', 'POST', {customer, requestId: pendingRequest, ...checkoutQuote});
       cart = [];
       pendingRequest = null;
       checkoutDraft = null;
       save('cart', cart);
       save('pending-request', null);
-      if (remember) rememberPlace(customer);
-      else rememberPlace({});
+      rememberPlace({...customer, remember});
       orders = [order, ...orders.filter((row) => row.id !== order.id)];
       sheet.close();
       go('orders');
-      announce('Демо-заказ отправлен.');
+      announce(session.preview ? 'Демо-заказ отправлен.' : 'Заказ отправлен в кафе.');
       await refreshOrders(true);
     } else if (task === 'end-order') {
       const reason = values.reason.trim();
       if (!reason) throw new Error('Укажите причину.');
       await statusChange(form.dataset.id, form.dataset.status, reason);
       sheet.close();
-    } else if (task === 'item' || task === 'category') {
-      const id = form.dataset.id;
-      const path = '/api/admin/' + (task === 'item' ? 'items' : 'categories');
-      if (task === 'item') {
-        values.price = Number(values.price);
-        values.active = form.elements.active.checked;
-        values.stopped = form.elements.stopped.checked;
-      }
-      await api(id ? path + '/' + encodeURIComponent(id) : path, id ? 'PATCH' : 'POST', values);
-      sheet.close();
-      await refreshMenu(true);
-      announce(task === 'item' ? 'Блюдо сохранено.' : 'Категория сохранена.');
-    } else if (task === 'settings') {
-      values.deliveryEnabled = form.elements.deliveryEnabled.checked;
-      values.deliveryFee = Number(values.deliveryFee);
-      await api('/api/admin/settings', 'PATCH', values);
-      await refreshMenu(true);
-      renderOwnerView();
-      announce('Настройки сохранены.');
-    } else if (task === 'reset') {
-      const result = await api('/api/admin/reset', 'POST', { confirm: form.elements.confirm.checked });
-      for (const key of ['cart', 'delivery', 'pending-request']) localStorage.removeItem(preferencePrefix + key);
-      cart = [];
-      delivery = {};
-      pendingRequest = null;
-      checkoutDraft = null;
-      sheet.close();
-      await Promise.all([refreshMenu(true), refreshOrders(true)]);
-      renderOwnerView();
-      announce('Демо готово к показу. Удалено заказов: ' + result.deleted + '.');
     }
   } catch (error) {
     if (task === 'checkout' && error.status === 409) {
       try {
+        const previous = checkoutQuote;
+        const values = deliveryValues(form);
         await refreshMenu(true);
-        checkoutQuote = Math.round(totalPrice() * 100);
-        form.querySelector('#checkout-totals').innerHTML = checkoutTotals();
+        const next = currentQuote(values.zone);
+        const changed = JSON.stringify(previous) !== JSON.stringify(next);
+        const message = changed
+          ? 'Цены или тариф изменились. ' + (next.expectedTotalCents === null ? 'Проверьте направление доставки.' : 'Новый итог — ' + rub(next.expectedTotalCents / 100) + '. Проверьте сумму и подтвердите заказ ещё раз.')
+          : error.message;
+        deliveryForm(true, values, message);
+        return;
       } catch {}
     }
     report(error, form);
@@ -872,53 +797,49 @@ document.addEventListener('submit', async (event) => {
 });
 
 async function start() {
-  renderDemoStrip();
+  const webApp = staticDemo ? undefined : window.Telegram?.WebApp;
   try {
-    const definition = role === 'customer' && variantFiles[design];
-    if (definition) {
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = definition.style;
-      document.head.append(link);
-      variant = await definition.load();
+    if (staticDemo) {
+      const {createDemoStore} = await import('./demo-store.mjs');
+      const response = await fetch('./catalog.json');
+      if (!response.ok) throw new Error('Каталог временно недоступен.');
+      store = createDemoStore(await response.json(), localStorage, role);
+      session = {role, preview: true, accountScope: 'pages', telegramId: '990000001'};
+    } else {
+      const launch = new URLSearchParams(location.hash.slice(1));
+      const initData = webApp?.initData || launch.get('tgWebAppData');
+      session = initData ? await api('/api/session','POST',{initData}) : await api('/api/session');
+      if (launch.has('tgWebAppData')) history.replaceState(null, '', location.pathname + location.search);
+      if (!session.role) throw new Error('Откройте меню через кнопку в Telegram-боте кафе.');
+      if (role !== 'customer' && ![role,'owner'].includes(session.role)) throw new Error('У вашего аккаунта нет доступа к этому разделу.');
     }
-    const source = await fetch('./catalog.json');
-    if (!source.ok) throw new Error('Не удалось загрузить каталог PLOW.');
-    api = createDemoStore(await source.json(), localStorage);
-    catalog = await api('/api/menu');
-    lastCatalog = JSON.stringify(catalog);
+    storagePrefix = 'plow-classic-' + (session.accountScope || (session.preview ? 'preview' : 'session')) + '-';
+    cart = data('cart', []);
+    if (!Array.isArray(cart)) cart = [];
+    delivery = data('delivery', {}) || {};
+    pendingRequest = data('pending-request', null);
+    applyTheme();
     renderHeader();
-    if (role === 'staff') renderStaff();
-    else if (role === 'owner') renderOwner();
-    else {
-      renderCustomer();
-      renderBottom();
+    await refreshMenu(true);
+    if (role === 'owner') {
+      main.className = 'page page-owner';
+      const {renderOwnerPanel} = await import('./owner.js');
+      await renderOwnerPanel({root: main, api, menu: catalog, refreshMenu: async () => {await refreshMenu(true); return catalog;}, esc:e, rub, preview:session.preview, demo:staticDemo});
+      webApp?.ready();
+      webApp?.expand();
+      return;
     }
+    if (role === 'staff') renderStaff();
+    else {renderCustomer(); renderBottom();}
+    webApp?.ready();
+    webApp?.expand();
     await refreshOrders(true);
-    window.addEventListener('storage', (event) => {
-      if (event.key === DEMO_STATE_KEY) { refresh(); return; }
-      if (!event.key?.startsWith(preferencePrefix)) return;
-      const key = event.key.slice(preferencePrefix.length);
-      if (key === 'theme') applyTheme();
-      if (role !== 'customer') return;
-      if (key === 'pending-request') { pendingRequest = data(key, null); return; }
-      if (key === 'delivery') { delivery = data(key, {}); renderHeader(); }
-      if (key === 'cart') {
-        cart = data(key, []);
-        if (sheetState === 'cart') showCart();
-        if (sheetState === 'checkout') {
-          checkoutDraft = null;
-          if (cart.length) showCart();
-          else sheet.close();
-        }
-        renderProducts();
-        renderBottom();
-      }
-      if (view === 'profile') renderCustomer();
-    });
+    setInterval(() => { if (role === 'staff' || !document.hidden) refreshOrders().catch(() => {}); }, 2000);
+    setInterval(() => { if (!document.hidden) refresh(); }, 6000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   } catch (error) {
-    main.innerHTML = `<div class="empty"><h1>Загрузка прервалась</h1><p>${e(error.message)}</p><a class="button primary" href="${appLink(role)}">Повторить</a></div>`;
+    main.innerHTML = `<div class="empty"><h1>Меню недоступно</h1><p>${e(error.message)}</p><a class="button primary" href="${roleUrl('customer')}">Открыть меню</a></div>`;
+    webApp?.ready();
   }
 }
 start();
